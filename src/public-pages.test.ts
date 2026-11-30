@@ -44,6 +44,27 @@ test("privacy draft documents OAuth tokens and separates local deletion from ups
   assert.match(termsPageHtml(), /정확성/);
 });
 
+test("privacy page states the Argus LLM providers, region, training use and retention, and its draft notice lists only open items", () => {
+  const html = privacyPageHtml();
+  // Argus 운영 담당 답(11-27): Anthropic 또는 OpenAI, 처리 지역 미국, 학습 사용 안 함, Argus 백엔드 대화 30일 보관.
+  assert.match(html, /Anthropic 또는 OpenAI/);
+  assert.match(html, /처리 지역은 미국/);
+  assert.match(html, /모델 학습에 사용하지 않/);
+  assert.match(html, /Argus 서버의 대화 기록[^<]*30일/);
+  // 공개 HTTP 모드에서는 봇이 LLM 을 직접 부르지 않는다(index.ts 와탭 OAuth 필수). Argus 를 거친다고 적는다.
+  assert.match(html, /Argus 를 거쳐 LLM 제공자/);
+  // 정해진 값은 "확정 후 명시" 문구에서 뺀다.
+  assert.doesNotMatch(html, /실제 제공자, 모델, 데이터 보관 정책과 저장 지역/);
+  assert.doesNotMatch(html, /운영 LLM 제공자·모델·저장 지역/);
+  // 초안 안내에는 아직 정해지지 않은 세 가지만 남긴다.
+  assert.match(html, /초안/);
+  for (const open of ["LLM 제공자 쪽 보관 기간", "삭제 요청 처리", "백업 보관 기간"]) {
+    assert.ok(html.includes(open), `남은 항목 누락: ${open}`);
+  }
+  // 대화 기록은 백업하지 않는다(deploy/backup.sh).
+  assert.match(html, /대화 기록은 백업하지 않/);
+});
+
 test("support page gives the company support address and carries no draft notice", () => {
   const html = supportPageHtml();
   assert.ok(html.includes('href="mailto:support@whatap.io"'));
