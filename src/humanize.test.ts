@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { humanizeError } from "./humanize.js";
+import { ArgusStreamError } from "./argus-direct.js";
 
 test("argus 401 → cookie 갱신 안내", () => {
   const msg = humanizeError(new Error("argus /v1/chat error (401): unauthorized"));
@@ -70,6 +71,32 @@ test("Anthropic rate limit → 재시도 안내", () => {
 test("Anthropic overloaded → 재시도 안내", () => {
   const msg = humanizeError(new Error("Anthropic API: overloaded"));
   assert.match(msg, /Anthropic API 부하/);
+});
+
+// argus 가 SSE 로 알려 준 오류. 어느 모델을 쓰는지는 argus 만 알고, argus 는 429·rate limit 과 함께
+// 모델 계정의 한도·잔액 소진(quota)도 RATE_LIMITED 로 보낸다. 시험 환경에서 Anthropic 이 아닌 모델의
+// 계정 한도 소진이 Slack 에 "Anthropic API 부하 — 잠시 후 재시도"로 보인 적이 있다. 문구는 argus 가 보내는 그대로다.
+test("argus RATE_LIMITED → 모델 제공자를 단정하지 않고, 계속되면 운영자에게 알리라고 안내", () => {
+  const msg = humanizeError(
+    new ArgusStreamError("RATE_LIMITED", "현재 AI 답변 요청이 많아 응답이 지연되고 있습니다. 잠시 후 다시 시도해 주세요."),
+    { whatapLogin: true },
+  );
+  assert.doesNotMatch(msg, /Anthropic/i);
+  assert.match(msg, /RATE_LIMITED/);
+  assert.match(msg, /잠시 후 다시 질문해 주세요/);
+  assert.match(msg, /사용 한도/);
+  assert.match(msg, /운영자에게 알려 주세요/);
+});
+
+test("argus OVERLOADED → 모델 제공자를 단정하지 않고 재시도 안내", () => {
+  const msg = humanizeError(
+    new ArgusStreamError("OVERLOADED", "AI 답변 서비스가 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요."),
+    { whatapLogin: true },
+  );
+  assert.doesNotMatch(msg, /Anthropic/i);
+  assert.match(msg, /OVERLOADED/);
+  assert.match(msg, /혼잡/);
+  assert.match(msg, /잠시 후 다시 질문해 주세요/);
 });
 
 test("매칭 안 됨 → :warning: fallback + raw msg 보존", () => {

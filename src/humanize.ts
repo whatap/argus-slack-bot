@@ -47,6 +47,25 @@ export function humanizeError(err: unknown, opts: HumanizeOptions = {}): string 
     }
   }
 
+  // argus 가 SSE 로 알려 준 오류 (argus-direct.ts 의 ArgusStreamError: `argus error [CODE]: 문구`).
+  // 어느 모델을 쓰는지는 argus 만 안다. 아래 Anthropic 분기는 봇이 Claude 를 직접 부르는 경로의 것이라,
+  // 여기서 먼저 받지 않으면 argus 의 오류에도 "Anthropic" 이 붙는다.
+  const argusStream = msg.match(/argus error \[([A-Z_]+)\]/);
+  if (argusStream) {
+    const code = argusStream[1];
+    if (code === "RATE_LIMITED") {
+      // argus 는 429·rate limit 과 함께 모델 계정의 한도·잔액 소진(quota)도 이 코드로 보낸다.
+      // 뒤쪽은 기다려도 풀리지 않으므로 운영자에게 알리는 길을 같이 안내한다.
+      return (
+        ":hourglass_flowing_sand: *AI 답변을 받지 못했어요 (RATE_LIMITED)* argus 가 쓰는 AI 모델이 요청을 받지 않았어요. 잠시 후 다시 질문해 주세요.\n" +
+        "여러 번 해도 같으면 모델 사용 한도가 찬 것일 수 있으니 운영자에게 알려 주세요."
+      );
+    }
+    if (code === "OVERLOADED") {
+      return ":hourglass_flowing_sand: *AI 답변을 받지 못했어요 (OVERLOADED)* argus 가 쓰는 AI 모델이 혼잡해요. 잠시 후 다시 질문해 주세요.";
+    }
+  }
+
   // [F] Invalid token — WHATAP_API_TOKEN 만료/무효 (api.whatap.io 응답)
   if (/\[F\] Invalid token|Invalid.*WhaTap.*token/i.test(msg)) {
     return (
