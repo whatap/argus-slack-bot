@@ -56,13 +56,23 @@ test("privacy page states the Argus LLM providers, region, training use and rete
   // 정해진 값은 "확정 후 명시" 문구에서 뺀다.
   assert.doesNotMatch(html, /실제 제공자, 모델, 데이터 보관 정책과 저장 지역/);
   assert.doesNotMatch(html, /운영 LLM 제공자·모델·저장 지역/);
-  // 초안 안내에는 아직 정해지지 않은 세 가지만 남긴다.
-  assert.match(html, /초안/);
-  for (const open of ["LLM 제공자 쪽 보관 기간", "삭제 요청 처리", "백업 보관 기간"]) {
-    assert.ok(html.includes(open), `남은 항목 누락: ${open}`);
-  }
+  // 초안 안내에는 아직 정해지지 않은 값(백업 보관 기간)만 남긴다.
+  const notice = html.match(/<strong>운영 공개 전 검토 초안:<\/strong>([^<]*)<\/p>/)?.[1] ?? "";
+  assert.match(notice, /백업 보관 기간/);
+  assert.doesNotMatch(notice, /LLM 제공자 쪽 보관 기간|삭제 요청 처리/);
   // 대화 기록은 백업하지 않는다(deploy/backup.sh).
   assert.match(html, /대화 기록은 백업하지 않/);
+});
+
+test("privacy page states each LLM provider's published API retention and manual deletion of Argus conversations on request", () => {
+  const html = privacyPageHtml();
+  // Argus 운영 담당 답(11-30): 각 사 API 를 직접 쓰고, Argus 대화 기록은 요청하면 수동으로 지울 수 있다.
+  // 각 사 공개 정책: Anthropic API 는 입력·출력을 30일 안에 삭제, OpenAI API 는 남용 감시 기록을 최대 30일 보관.
+  assert.match(html, /Anthropic API[^<]*30일 안에/);
+  assert.match(html, /OpenAI API[^<]*최대 30일/);
+  assert.ok(html.includes('href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data"'));
+  assert.ok(html.includes('href="https://developers.openai.com/api/docs/guides/your-data"'));
+  assert.match(html, /Argus 서버의 대화 기록[^<]*수동으로 삭제/);
 });
 
 test("support page gives the company support address and carries no draft notice", () => {
