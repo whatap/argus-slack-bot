@@ -105,7 +105,7 @@ async function startFakeAuthServer() {
   const tokenRequests: TokenRequest[] = [];
   const authorizeRequests: URLSearchParams[] = [];
   const revoked: string[] = [];
-  const behavior = { denyConsent: false, rejectCode: false };
+  const behavior = { denyConsent: false, rejectCode: false, discoveryStatus: 200 };
   let seq = 0;
   let base = "";
 
@@ -137,6 +137,11 @@ async function startFakeAuthServer() {
       res.end(JSON.stringify(body));
     };
     if (req.method === "GET" && url.pathname === "/.well-known/openid-configuration") {
+      if (behavior.discoveryStatus !== 200) {
+        // front 는 와탭 로그인(oauth_enabled)이 꺼져 있으면 이 주소에 404 로 답한다.
+        res.writeHead(behavior.discoveryStatus);
+        return res.end();
+      }
       return json(200, {
         issuer: base,
         authorization_endpoint: `${base}/oauth2/authorize`,
@@ -641,5 +646,59 @@ test("logout 은 연결을 지우고 refresh token 을 로그인 서버에서 �
   } finally {
     await bot.cleanup();
     await as.close().catch(() => {});
+  }
+});
+
+test("와탭 로그인이 아직 열리지 않은 환경(discovery 404)에서 login 링크는 준비 중 안내를 보여 주고, 열린 뒤에는 같은 링크로 이어진다", async () => {
+  const as = await startFakeAuthServer();
+  const bot = await startBot(as.url);
+  try {
+    as.behavior.discoveryStatus = 404;
+    const startUrl = loginStartUrl(bot.client.config.redirectUri, bot.pending.create("T1", "U1"));
+    const closed = await httpGet(startUrl);
+    // 예정된 상태라 오류 코드로 답하지 않는다(운영 5xx 알림, 앞단의 오류 화면 대체를 피한다).
+    assert.equal(closed.status, 200, closed.body);
+    assert.match(closed.body, /와탭 로그인을 준비하고 있어요/);
+    assert.doesNotMatch(closed.body, /잠시 문제가 생겼어요/);
+    assert.equal(closed.headers["cache-control"], "no-store");
+    assert.equal(closed.location, undefined);
+    assert.equal(as.authorizeRequests.length, 0);
+
+    // 로그인 서버가 열리면 같은 링크(10분 안)로 이어진다. 실패한 discovery 를 기억해 두지 않는다.
+    as.behavior.discoveryStatus = 200;
+    const opened = await httpGet(startUrl);
+    assert.equal(opened.status, 302, opened.body);
+    assert.ok((opened.location ?? "").startsWith(`${as.url}/oauth2/authorize?`));
+  } finally {
+    await bot.cleanup();
+    await as.close();
+  }
+});
+
+test("로그인 서버가 오류로 답하거나 닿지 않으면 login 링크는 통신 실패 안내를 보여 준다 (준비 중 안내와 구분한다)", async () => {
+  const as = await startFakeAuthServer();
+  const bot = await startBot(as.url);
+  const gone = await listen();
+  await gone.close(); // 아무도 듣지 않는 주소
+  const unreachable = await startBot(gone.url);
+  try {
+    as.behavior.discoveryStatus = 500;
+    const failing = await httpGet(
+      loginStartUrl(bot.client.config.redirectUri, bot.pending.create("T1", "U1")),
+    );
+    assert.equal(failing.status, 502, failing.body);
+    assert.match(failing.body, /와탭 로그인 서버와 통신하지 못했어요/);
+    assert.doesNotMatch(failing.body, /준비하고 있어요/);
+
+    const refused = await httpGet(
+      loginStartUrl(unreachable.client.config.redirectUri, unreachable.pending.create("T1", "U1")),
+    );
+    assert.equal(refused.status, 502, refused.body);
+    assert.match(refused.body, /와탭 로그인 서버와 통신하지 못했어요/);
+    assert.doesNotMatch(refused.body, /준비하고 있어요/);
+  } finally {
+    await unreachable.cleanup();
+    await bot.cleanup();
+    await as.close();
   }
 });

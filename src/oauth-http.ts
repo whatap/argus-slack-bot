@@ -11,7 +11,13 @@
 import type http from "node:http";
 
 import type { WhatapLinkStore } from "./whatap-links.js";
-import { createPkcePair, randomToken, revokeTokensBestEffort, type WhatapOAuthClient } from "./whatap-oauth.js";
+import {
+  LoginServerUnavailableError,
+  createPkcePair,
+  randomToken,
+  revokeTokensBestEffort,
+  type WhatapOAuthClient,
+} from "./whatap-oauth.js";
 
 const DEFAULT_TTL_MS = 10 * 60 * 1000;
 
@@ -152,7 +158,30 @@ export function createOAuthHttpHandler(deps: OAuthHttpDeps): http.RequestListene
           "Slack 에서 login 을 다시 보내 새 링크를 받으세요.",
         );
       }
-      const location = await deps.client.authorizationUrl(started.state, started.challenge);
+      let location: string;
+      try {
+        location = await deps.client.authorizationUrl(started.state, started.challenge);
+      } catch (err) {
+        if (!(err instanceof LoginServerUnavailableError)) throw err;
+        // login id 는 그대로 둔다. 로그인 서버가 열리면 같은 링크(10분 안)로 다시 올 수 있다.
+        log(`login server unavailable: ${err.message}`);
+        if (err.notOpen) {
+          // 아직 열지 않은 환경은 장애가 아니라 예정된 상태다. 5xx 로 답하면 운영 알림에 잡히고
+          // 앞단이 오류 화면으로 바꿔 보여 줄 수 있어 200 으로 안내한다.
+          return sendPage(
+            res,
+            200,
+            "와탭 로그인을 준비하고 있어요",
+            "와탭 계정 연결은 아직 열리지 않았어요. 열리면 Slack 에서 login 을 다시 보내 연결하세요.",
+          );
+        }
+        return sendPage(
+          res,
+          502,
+          "와탭 로그인 서버와 통신하지 못했어요",
+          "잠시 후 Slack 에서 받은 링크를 다시 여세요.",
+        );
+      }
       if (!started.isActive()) {
         return sendPage(res, 400, "로그인 요청이 취소됐어요", "Slack 에서 login 을 다시 보내세요.");
       }

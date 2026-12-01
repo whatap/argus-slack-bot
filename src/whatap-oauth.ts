@@ -59,6 +59,18 @@ export class LoginRequiredError extends Error {
   }
 }
 
+/** 로그인 서버의 discovery 문서를 읽지 못한 경우. */
+export class LoginServerUnavailableError extends Error {
+  /** discovery 주소가 404 로 답했다. front 는 그 환경에 와탭 로그인이 아직 켜지지 않았을 때 이렇게 답한다. */
+  readonly notOpen: boolean;
+
+  constructor(message: string, opts: { notOpen?: boolean } = {}) {
+    super(message);
+    this.name = "LoginServerUnavailableError";
+    this.notOpen = opts.notOpen ?? false;
+  }
+}
+
 const DEFAULT_EXPIRES_IN_SEC = 300;
 const HTTP_TIMEOUT_MS = 15_000;
 
@@ -164,12 +176,21 @@ export class WhatapOAuthClient {
 
   private async fetchDiscovery(): Promise<Endpoints> {
     const issuer = trimSlash(this.config.issuer);
-    const res = await fetch(`${issuer}/.well-known/openid-configuration`, {
-      redirect: "error",
-      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${issuer}/.well-known/openid-configuration`, {
+        redirect: "error",
+        signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+      });
+    } catch (err) {
+      throw new LoginServerUnavailableError(
+        `whatap oauth discovery failed (${err instanceof Error ? err.message : String(err)})`,
+      );
+    }
     if (!res.ok) {
-      throw new Error(`whatap oauth discovery failed (${res.status})`);
+      throw new LoginServerUnavailableError(`whatap oauth discovery failed (${res.status})`, {
+        notOpen: res.status === 404,
+      });
     }
     const doc = (await res.json()) as Record<string, unknown>;
     if (typeof doc.issuer !== "string" || trimSlash(doc.issuer) !== issuer) {
