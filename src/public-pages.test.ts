@@ -56,10 +56,10 @@ test("privacy page states the Argus LLM providers, region, training use and rete
   // 정해진 값은 "확정 후 명시" 문구에서 뺀다.
   assert.doesNotMatch(html, /실제 제공자, 모델, 데이터 보관 정책과 저장 지역/);
   assert.doesNotMatch(html, /운영 LLM 제공자·모델·저장 지역/);
-  // 초안 안내에는 아직 정해지지 않은 값(백업 보관 기간)만 남긴다.
+  // 초안 안내에는 아직 끝나지 않은 일(개인정보 보호 검토)만 남긴다. 백업 보관 기간은 정해졌다.
   const notice = html.match(/<strong>운영 공개 전 검토 초안:<\/strong>([^<]*)<\/p>/)?.[1] ?? "";
-  assert.match(notice, /백업 보관 기간/);
-  assert.doesNotMatch(notice, /LLM 제공자 쪽 보관 기간|삭제 요청 처리/);
+  assert.match(notice, /개인정보 보호 검토/);
+  assert.doesNotMatch(notice, /백업 보관 기간|LLM 제공자 쪽 보관 기간|삭제 요청 처리/);
   // 대화 기록은 백업하지 않는다(deploy/backup.sh).
   assert.match(html, /대화 기록은 백업하지 않/);
 });
@@ -73,6 +73,19 @@ test("privacy page states each LLM provider's published API retention and manual
   assert.ok(html.includes('href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data"'));
   assert.ok(html.includes('href="https://developers.openai.com/api/docs/guides/your-data"'));
   assert.match(html, /Argus 서버의 대화 기록[^<]*수동으로 삭제/);
+});
+
+test("privacy page states backup retention on the server and in backup storage, and how records are destroyed", () => {
+  const html = privacyPageHtml();
+  // 운영 담당 답: 백업은 하루 한 번, 서버에는 최근 7개(약 7일), 백업 저장소에는 올라간 날부터 30일 뒤 자동 삭제.
+  assert.match(html, /백업[^<]*하루 한 번/);
+  assert.match(html, /최근 7개\(약 7일\)/);
+  assert.match(html, /올라간 날부터 30일[^<]*자동으로 삭제/);
+  // 연결 해제·앱 삭제 때 서버 DB 는 바로 지우지만, 이미 만든 백업에는 최대 30일 남는다.
+  assert.match(html, /서버 DB[^<]*바로 삭제[^<]*이미 만든 백업[^<]*최대 30일/);
+  // 파기 방법: 서버 DB 는 삭제 사유가 생기면 바로, 백업 파일은 보관 기간이 지나면 자동으로.
+  assert.match(html, /파기[^<]*바로[^<]*보관 기간이 지나면 자동으로/);
+  assert.doesNotMatch(html, /백업 보관 기간은 운영 공개 전에 확정/);
 });
 
 test("support page gives the company support address and carries no draft notice", () => {

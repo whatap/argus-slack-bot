@@ -4,7 +4,7 @@
 // 시 필수. landing.ts 와 같은 흰 바탕·파랑 링크 색을 쓴다.
 // 시연/PoC 단계의 합리적 minimum draft — 정식 출시 전 법무 검토 권장.
 
-const LAST_UPDATED = "2026-12-01";
+const LAST_UPDATED = "2026-12-03";
 const SUPPORT_EMAIL = "support@whatap.io";
 
 function legalShell(title: string, body: string): string {
@@ -80,7 +80,7 @@ export function supportPageHtml(): string {
 
 export function privacyPageHtml(): string {
   const body = `
-    <p><strong>운영 공개 전 검토 초안:</strong> 아래는 와탭 OAuth 모드의 처리 방식입니다. 백업 보관 기간을 확정하고 검토한 뒤 공개해야 합니다.</p>
+    <p><strong>운영 공개 전 검토 초안:</strong> 아래는 와탭 OAuth 모드의 처리 방식입니다. 개인정보 보호 검토를 마친 뒤 공개해야 합니다.</p>
     <p><strong>WhaTap Argus Slack App</strong> ("서비스") 는 WhaTap Labs Inc. 가 제공하는 Slack 봇 통합입니다. 본 정책은 사용자가 본 서비스를 사용할 때 수집·처리되는 데이터를 설명합니다.</p>
 
     <h2>1. 수집 데이터</h2>
@@ -113,7 +113,9 @@ export function privacyPageHtml(): string {
       <li>Argus 서버의 대화 기록 — 30일 보관. 이메일로 삭제를 요청하면 기간 전이라도 수동으로 삭제합니다.</li>
       <li>LLM 제공자 — Anthropic API 는 입력·출력을 받거나 생성한 때부터 30일 안에 자동 삭제합니다(<a href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data">Anthropic 보관 정책</a>). OpenAI API 는 남용 감시 기록을 최대 30일 보관합니다(<a href="https://developers.openai.com/api/docs/guides/your-data">OpenAI 보관 정책</a>). 두 회사 모두 법적 의무나 악용 대응에 필요하면 더 오래 보관할 수 있습니다.</li>
       <li>봇 로컬 삭제는 Argus 서버·LLM 제공자의 대화/로그 보관 데이터 삭제를 의미하지 않습니다.</li>
-      <li>백업 — 봇의 Slack 설치 정보와 WhaTap OAuth 연결 정보만 백업하며, 대화 기록은 백업하지 않습니다. 백업 보관 기간은 운영 공개 전에 확정해야 합니다.</li>
+      <li>백업 — 봇의 Slack 설치 정보와 WhaTap OAuth 연결 정보만 하루 한 번 백업하며, 대화 기록은 백업하지 않습니다. 봇 서버에는 최근 7개(약 7일)를 두고, 별도 백업 저장소(AWS S3)에는 올라간 날부터 30일 보관한 뒤 자동으로 삭제합니다.</li>
+      <li>연결 해제·앱 삭제 — 봇 서버 DB 의 해당 정보는 바로 삭제합니다. 다만 이미 만든 백업에는 최대 30일 남았다가 자동으로 삭제됩니다.</li>
+      <li>파기 방법 — 서버 DB 의 기록은 삭제 사유가 생기면 바로 지우고, 백업 파일은 보관 기간이 지나면 자동으로 지웁니다.</li>
     </ul>
 
     <h2>5. 사용자 권리</h2>
