@@ -4,7 +4,7 @@
 // 시 필수. landing.ts 와 같은 흰 바탕·파랑 링크 색을 쓴다.
 // 시연/PoC 단계의 합리적 minimum draft — 정식 출시 전 법무 검토 권장.
 
-const LAST_UPDATED = "2026-12-03";
+const LAST_UPDATED = "2026-12-07";
 const SUPPORT_EMAIL = "support@whatap.io";
 
 function legalShell(title: string, body: string): string {
@@ -108,7 +108,7 @@ export function privacyPageHtml(): string {
     <h2>4. 보관 기간</h2>
     <ul>
       <li>WhaTap OAuth 연결 — <code>logout</code>, 무효 refresh token 확인 또는 앱 삭제·봇 토큰 회수 이벤트 처리 시 로컬 연결 삭제</li>
-      <li>봇의 스레드 대화 기록 — 30분 이상 비활성인 기록은 다음 대화 조회 시 정리. 워크스페이스별 기록은 앱 삭제 이벤트 처리 시 삭제</li>
+      <li>봇의 스레드 대화 기록 — 봇은 30분간 활동이 없는 대화 기록을 다음 조회 때 삭제합니다. 앱을 제거한 경우 봇의 기록은 삭제되지만, Slack에 게시된 대화 기록은 고객 워크스페이스 정책에 따라 남을 수 있습니다.</li>
       <li>Slack 설치 토큰 — 앱 삭제 또는 해당 봇 토큰 회수 이벤트 처리 시 삭제</li>
       <li>Argus 서버의 대화 기록 — 30일 보관. 이메일로 삭제를 요청하면 기간 전이라도 수동으로 삭제합니다.</li>
       <li>LLM 제공자 — Anthropic API 는 입력·출력을 받거나 생성한 때부터 30일 안에 자동 삭제합니다(<a href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data">Anthropic 보관 정책</a>). OpenAI API 는 남용 감시 기록을 최대 30일 보관합니다(<a href="https://developers.openai.com/api/docs/guides/your-data">OpenAI 보관 정책</a>). 두 회사 모두 법적 의무나 악용 대응에 필요하면 더 오래 보관할 수 있습니다.</li>
