@@ -46,11 +46,10 @@ test("privacy draft documents OAuth tokens and separates local deletion from ups
 
 test("privacy page states the Argus LLM providers, region, training use and retention, and its draft notice lists only open items", () => {
   const html = privacyPageHtml();
-  // Argus 운영 담당 답(11-27): Anthropic 또는 OpenAI, 처리 지역 미국, 학습 사용 안 함, Argus 백엔드 대화 30일 보관.
+  // Argus 운영 담당 답(11-27): Anthropic 또는 OpenAI, 처리 지역 미국, 학습 사용 안 함. Argus 서버 보관 기간은 아래 따로 검사한다.
   assert.match(html, /Anthropic 또는 OpenAI/);
   assert.match(html, /<strong>이전되는 국가<\/strong> — 미국/);
   assert.match(html, /모델 학습에 사용하지 않/);
-  assert.match(html, /Argus 서버의 대화 기록[^<]*30일/);
   // 공개 HTTP 모드에서는 봇이 LLM 을 직접 부르지 않는다(index.ts 와탭 OAuth 필수). Argus 를 거친다고 적는다.
   assert.match(html, /Argus 를 거쳐 LLM 제공자/);
   // 정해진 값은 "확정 후 명시" 문구에서 뺀다.
@@ -93,7 +92,7 @@ test("privacy page says the bot deletes its own thread history while messages po
   // 개인정보 검토 의견: 앱을 지운 뒤에도 Slack 채널에는 대화가 남으니, 봇의 기록 삭제와 Slack 에 게시된 대화를 나눠 적는다.
   assert.match(html, /봇의 스레드 대화 기록[^<]*30분간 활동이 없는 대화 기록을 다음 조회 때 삭제합니다/);
   assert.match(html, /앱을 제거한 경우 봇의 기록은 삭제되지만, Slack ?에 게시된 대화 기록은 고객 워크스페이스 정책에 따라 남을 수 있습니다/);
-  // 같은 절의 Argus 서버 대화 기록은 30일 보관이라, 앱을 제거하면 Argus 기록이 지워진다고 쓰지 않는다.
+  // 같은 절의 Argus 서버 기록은 따로 보관되므로, 앱을 제거하면 Argus 기록이 지워진다고 쓰지 않는다.
   assert.doesNotMatch(html, /Argus ?의 기록은 삭제/);
   assert.doesNotMatch(html, /다음 대화 조회 시 정리/);
 });
@@ -116,6 +115,20 @@ test("privacy page publishes the transfer to the LLM provider as entrusted proce
   assert.match(html, /<strong>Amazon Web Services<\/strong> — 봇 서버 운영과 백업 저장/);
   // 동의를 받는다고 쓰지 않는다(동의 단계가 없다).
   assert.doesNotMatch(html, /국외 이전에 동의/);
+});
+
+test("privacy page states how long the Argus server really keeps conversations and processing records, and why", () => {
+  const html = privacyPageHtml();
+  // 운영 설정 확인 결과: 대화 내용은 3일, 응답 품질 점검용 처리 기록은 365일. 예전 문구(30일)는 실제보다 짧았다.
+  assert.match(html, /Argus 서버의 대화 기록[^<]*대화 내용은[^<]*3일/);
+  assert.match(html, /Argus 서버의 대화 기록[^<]*처리 기록\(질문, 답변, 조회 결과, 사용자 식별자\)[^<]*365일[^<]*자동으로 삭제/);
+  assert.doesNotMatch(html, /Argus 서버의 대화 기록[^<]*30일/);
+  // 1년 보관하는 까닭(응답 품질 점검)을 보관 기간 줄과 사용 목적 절 양쪽에 적는다.
+  assert.match(html, /Argus 서버의 대화 기록[^<]*응답 품질 점검/);
+  const purposes = html.slice(html.indexOf("<h2>2. 사용 목적</h2>"), html.indexOf("<h2>3. "));
+  assert.match(purposes, /응답 품질 점검과 개선/);
+  // 삭제 요청 안내는 그대로다.
+  assert.match(html, /Argus 서버의 대화 기록[^<]*수동으로 삭제/);
 });
 
 test("support page gives the company support address and carries no draft notice", () => {
