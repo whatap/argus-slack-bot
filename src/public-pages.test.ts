@@ -48,7 +48,7 @@ test("privacy page states the Argus LLM providers, region, training use and rete
   const html = privacyPageHtml();
   // Argus 운영 담당 답(11-27): Anthropic 또는 OpenAI, 처리 지역 미국, 학습 사용 안 함, Argus 백엔드 대화 30일 보관.
   assert.match(html, /Anthropic 또는 OpenAI/);
-  assert.match(html, /처리 지역은 미국/);
+  assert.match(html, /<strong>이전되는 국가<\/strong> — 미국/);
   assert.match(html, /모델 학습에 사용하지 않/);
   assert.match(html, /Argus 서버의 대화 기록[^<]*30일/);
   // 공개 HTTP 모드에서는 봇이 LLM 을 직접 부르지 않는다(index.ts 와탭 OAuth 필수). Argus 를 거친다고 적는다.
@@ -98,6 +98,26 @@ test("privacy page says the bot deletes its own thread history while messages po
   assert.doesNotMatch(html, /다음 대화 조회 시 정리/);
 });
 
+test("privacy page publishes the transfer to the LLM provider as entrusted processing abroad, with every item the law asks a policy to disclose", () => {
+  const html = privacyPageHtml();
+  // 회사 개인정보처리방침과 같은 방식: 계약 이행을 위한 처리 위탁으로 적고, 별도 동의 대신 법이 정한 항목을 방침에 공개한다.
+  assert.match(html, /<h2>3\. 처리 위탁과 국외 이전<\/h2>/);
+  assert.doesNotMatch(html, /제3자 공유<\/h2>/);
+  assert.match(html, /<strong>법적 근거<\/strong> — 「개인정보 보호법」 제28조의8제1항제3호/);
+  // 같은 조 제2항의 다섯 가지: 항목 / 국가·시기·방법 / 이전받는 자와 연락처 / 이용 목적·보유 기간 / 거부 방법과 효과.
+  for (const item of ["이전 항목", "이전되는 국가", "이전 시기와 방법", "이전받는 자와 연락처", "이용 목적", "보유·이용 기간", "거부 방법과 효과"]) {
+    assert.ok(html.includes(`<strong>${item}</strong>`), item);
+  }
+  assert.match(html, /Anthropic PBC[^<]*<a href="mailto:privacy@anthropic\.com">/);
+  assert.match(html, /OpenAI OpCo, LLC[^<]*<a href="mailto:dsar@openai\.com">/);
+  assert.match(html, /<strong>거부 방법과 효과<\/strong>[^<]*질문을 보내지 않으면 이전되지 않습니다/);
+  assert.match(html, /이전을 거부하면 봇의 응답 기능을 사용할 수 없습니다/);
+  // 봇 서버와 백업 저장도 위탁으로 적는다.
+  assert.match(html, /<strong>Amazon Web Services<\/strong> — 봇 서버 운영과 백업 저장/);
+  // 동의를 받는다고 쓰지 않는다(동의 단계가 없다).
+  assert.doesNotMatch(html, /국외 이전에 동의/);
+});
+
 test("support page gives the company support address and carries no draft notice", () => {
   const html = supportPageHtml();
   assert.ok(html.includes('href="mailto:support@whatap.io"'));
@@ -106,10 +126,10 @@ test("support page gives the company support address and carries no draft notice
 });
 
 test("public legal pages list only the company support address, never a personal one", () => {
-  for (const html of [supportPageHtml(), privacyPageHtml(), termsPageHtml()]) {
-    const addresses = [...new Set(html.match(/[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [])];
-    assert.deepEqual(addresses, ["support@whatap.io"]);
-  }
+  const addressesIn = (html: string) => [...new Set(html.match(/[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [])].sort();
+  for (const html of [supportPageHtml(), termsPageHtml()]) assert.deepEqual(addressesIn(html), ["support@whatap.io"]);
+  // 방침에는 국외로 이전받는 자의 연락처(각 사 개인정보처리방침에 공개된 주소)만 더 들어간다.
+  assert.deepEqual(addressesIn(privacyPageHtml()), ["dsar@openai.com", "privacy@anthropic.com", "support@whatap.io"]);
   // 지원 창구는 정해졌다. 개인정보처리방침 초안 안내에는 아직 정해지지 않은 항목만 남긴다.
   assert.doesNotMatch(privacyPageHtml(), /지원 창구를 확정/);
 });
