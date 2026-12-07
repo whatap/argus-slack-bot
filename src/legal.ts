@@ -98,9 +98,25 @@ export function privacyPageHtml(): string {
       <li>사용자 권한 내 프로젝트·지표 조회와 질문에 대한 설명 제공</li>
     </ul>
 
-    <h2>3. 제3자 공유</h2>
+    <h2>3. 처리 위탁과 국외 이전</h2>
+    <p>서비스는 응답을 만들기 위해 개인정보 처리 업무를 아래와 같이 위탁합니다. 질문·대화 문맥·조회 결과는 Argus 를 거쳐 LLM 제공자(Anthropic 또는 OpenAI)에 전달되며, 이 과정에서 국외로 이전됩니다.</p>
+    <h3>국외 이전 — LLM 제공자</h3>
     <ul>
-      <li><strong>Argus 와 LLM 제공자(Anthropic 또는 OpenAI)</strong> — 질문·대화 문맥·조회 결과가 Argus 를 거쳐 LLM 제공자에 전달되어 응답 생성에 사용됩니다. LLM 처리 지역은 미국이며, LLM 제공자는 이 데이터를 모델 학습에 사용하지 않습니다.</li>
+      <li><strong>이전받는 자와 연락처</strong> — Anthropic PBC (<a href="mailto:privacy@anthropic.com">privacy@anthropic.com</a>) 또는 OpenAI OpCo, LLC (<a href="mailto:dsar@openai.com">dsar@openai.com</a>)</li>
+      <li><strong>이전되는 국가</strong> — 미국</li>
+      <li><strong>이전 시기와 방법</strong> — 사용자가 봇에 질문할 때마다 암호화된 네트워크로 전송</li>
+      <li><strong>이전 항목</strong> — 사용자가 보낸 질문, 같은 스레드의 대화 문맥, 질문에 답하기 위해 조회한 WhaTap 데이터</li>
+      <li><strong>이용 목적</strong> — 질문에 대한 응답 생성. LLM 제공자는 이 데이터를 모델 학습에 사용하지 않습니다.</li>
+      <li><strong>보유·이용 기간</strong> — Anthropic API 는 30일 안에 삭제하고, OpenAI API 는 남용 감시 기록을 최대 30일 보관합니다(4절 참고).</li>
+      <li><strong>거부 방법과 효과</strong> — 봇에 질문을 보내지 않으면 이전되지 않습니다. 봇 DM 의 <code>logout</code> 으로 계정 연결을 끊거나 워크스페이스에서 앱을 제거해 이용을 중단할 수 있으며, 이전을 거부하면 봇의 응답 기능을 사용할 수 없습니다.</li>
+      <li><strong>법적 근거</strong> — 「개인정보 보호법」 제28조의8제1항제3호(계약 이행을 위한 처리 위탁·보관)</li>
+    </ul>
+    <h3>그 밖의 처리 위탁</h3>
+    <ul>
+      <li><strong>Amazon Web Services</strong> — 봇 서버 운영과 백업 저장</li>
+    </ul>
+    <h3>제3자 공유</h3>
+    <ul>
       <li><strong>WhaTap Labs</strong> — 사용자 WhaTap 계정 데이터 조회를 위해 WhaTap API 가 호출됩니다.</li>
       <li>광고 / 마케팅 / 분석 목적의 제3자 공유 없음.</li>
     </ul>
