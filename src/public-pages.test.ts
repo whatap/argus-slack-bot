@@ -88,6 +88,16 @@ test("privacy page states backup retention on the server and in backup storage, 
   assert.doesNotMatch(html, /백업 보관 기간은 운영 공개 전에 확정/);
 });
 
+test("privacy page says the bot deletes its own thread history while messages posted in Slack can remain under the workspace's policy", () => {
+  const html = privacyPageHtml();
+  // 개인정보 검토 의견: 앱을 지운 뒤에도 Slack 채널에는 대화가 남으니, 봇의 기록 삭제와 Slack 에 게시된 대화를 나눠 적는다.
+  assert.match(html, /봇의 스레드 대화 기록[^<]*30분간 활동이 없는 대화 기록을 다음 조회 때 삭제합니다/);
+  assert.match(html, /앱을 제거한 경우 봇의 기록은 삭제되지만, Slack ?에 게시된 대화 기록은 고객 워크스페이스 정책에 따라 남을 수 있습니다/);
+  // 같은 절의 Argus 서버 대화 기록은 30일 보관이라, 앱을 제거하면 Argus 기록이 지워진다고 쓰지 않는다.
+  assert.doesNotMatch(html, /Argus ?의 기록은 삭제/);
+  assert.doesNotMatch(html, /다음 대화 조회 시 정리/);
+});
+
 test("support page gives the company support address and carries no draft notice", () => {
   const html = supportPageHtml();
   assert.ok(html.includes('href="mailto:support@whatap.io"'));
