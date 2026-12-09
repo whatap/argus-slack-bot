@@ -73,6 +73,9 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
   }
   const ready = gate();
   const actions: { pattern: RegExp; handler: Handler }[] = [];
+  // 슬래시 명령: 봇이 건 이름과, 명령을 친 사람에게만 가는 답(response_url).
+  const commands: { name: string; handler: Handler }[] = [];
+  const slashReplies: any[] = [];
   const events = new Map<string, Handler>();
   const privatePosts: any[] = [];
   const publicPosts: any[] = [];
@@ -124,6 +127,7 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
     client,
     event: (name: string, handler: Handler) => { events.set(name, handler); },
     action: (pattern: RegExp, handler: Handler) => { actions.push({ pattern, handler }); },
+    command: (name: string, handler: Handler) => { commands.push({ name, handler }); },
     message: (handler: Handler) => { events.set("message", handler); },
     error: (handler: Handler) => { errorHandler = handler; },
     start: async () => { ready.resolve(); },
@@ -230,7 +234,15 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
     message, body: { team_id: "T1", authorizations: BOT_AUTHORIZATION, ...body }, client, say: client.chat.postMessage, context: { botId: "BSELF" },
   });
   const mention = (event: any) => events.get("app_mention")!({ event, body: { team_id: "T1" }, client, say: client.chat.postMessage });
-  return { action, message, incoming, mention, uninstall, install, request, client, privatePosts, publicPosts, updates, fetches, pending, links, history, installations, oauthClient,
+  // Slack 이 슬래시 명령으로 주는 것만 넘긴다. say 는 주지 않는다 — 채널에 올리는 길이 없어야 한다.
+  const slash = (name: string, opts: { team?: string; user?: string; channel?: string; ack?: () => Promise<void> } = {}) => {
+    const handler = commands.find((entry) => entry.name === name)?.handler;
+    assert.ok(handler, `actual entrypoint must bind ${name}`);
+    return handler({ ack: opts.ack ?? (async () => {}), client,
+      command: { command: name, text: "", team_id: opts.team ?? "T1", user_id: opts.user ?? "U1", channel_id: opts.channel ?? "C1" },
+      respond: async (args: any) => { slashReplies.push(args); } });
+  };
+  return { action, message, incoming, mention, slash, slashReplies, commandNames: () => commands.map((entry) => entry.name), uninstall, install, request, client, privatePosts, publicPosts, updates, fetches, pending, links, history, installations, oauthClient,
     warnings, errors, errorHandler: () => errorHandler, directCalls, alertCalls, tokenRequests: () => tokenRequests,
     logs, oncallClock, oncallOwners: () => oncallOwners,
     replyWith: (reply: () => Response) => { fetchReply = reply; },
@@ -2248,4 +2260,114 @@ test("자동 대응이 켜져 있어도 허용하지 않은 발신자나 다른 
   assert.equal(f.publicPosts.length + f.privatePosts.length, 0);
   assert.equal(f.tokenRequests(), 1, "켜기 때 한 번뿐 — 당번 토큰을 꺼내지 않는다");
   assert.equal(f.fetches.length, 0);
+});
+
+// ── 슬래시 명령 (/argus-login 등) ──────────────────────────────
+test("/argus-login 은 명령을 친 사람에게만 보이는 답으로 로그인 링크를 주고, 그 링크는 그 사람의 연결이 된다", { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  await f.slash("/argus-login");
+  assert.equal(f.counts().loginCreates, 1);
+  assert.equal(f.slashReplies.length, 1);
+  assert.equal(f.slashReplies[0].response_type, "ephemeral");
+  const link = f.slashReplies[0].text.match(/<(https:[^|]+)\|/)[1];
+  const start = await f.request(new URL(link).pathname + new URL(link).search);
+  assert.equal(start.status, 302);
+  const state = new URL(start.headers.Location).searchParams.get("state");
+  assert.equal((await f.request(`/oauth/callback?state=${state}&code=synthetic`)).status, 200);
+  assert.equal(f.links.get("T1", "U1")?.accessToken, tokens.accessToken);
+  assert.equal(f.publicPosts.length + f.privatePosts.length, 0, "슬래시 명령의 답은 response_url 로만 간다");
+});
+
+test("앱을 지운 워크스페이스의 슬래시 명령에는 로그인 링크를 만들지도, 답하지도 않는다", { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  await f.uninstall();
+  // PendingLogins 의 두 번째 가드가 시도 자체를 가리지 않게 한다.
+  await f.slash("/argus-login").catch(() => {});
+  assert.equal(f.counts().loginCreates, 0);
+  assert.equal(f.slashReplies.length, 0);
+});
+
+test("ACK 에서 멈춘 슬래시 명령은 그 사이 앱을 지우고 다시 설치해도 이어지지 않는다", { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  const entered = gate(); const release = gate();
+  const running = f.slash("/argus-login", { ack: async () => { entered.resolve(); await release.promise; } });
+  await entered.promise;
+  await f.uninstall(); await f.install();
+  release.resolve(); await running;
+  assert.equal(f.counts().loginCreates, 0, "지우기 전에 받은 명령으로 다시 설치한 뒤에 로그인 링크를 만들면 안 된다");
+  assert.equal(f.slashReplies.length, 0);
+});
+
+test("워크스페이스나 사용자 식별자가 없는 슬래시 명령은 버린다", { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  await f.slash("/argus-login", { user: "" }).catch(() => {});
+  await f.slash("/argus-login", { team: "" }).catch(() => {});
+  assert.equal(f.counts().loginCreates, 0);
+  assert.equal(f.slashReplies.length, 0);
+});
+
+test("/argus-whoami·/argus-logout 은 연결 상태를 본인에게만 알리고, 다시 연결하는 방법을 슬래시 명령으로 안내한다", { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  await f.slash("/argus-whoami");
+  assert.deepEqual(f.slashReplies.map((reply) => reply.text), ["연결된 와탭 계정이 없어요. `/argus-login` 을 보내 연결하세요."]);
+  saveLink(f, Date.now() + 600_000);
+  await f.slash("/argus-whoami");
+  assert.equal(f.slashReplies.at(-1).text, ":bust_in_silhouette: 와탭 계정이 연결돼 있어요: user@example.com");
+  await f.slash("/argus-logout");
+  assert.equal(f.slashReplies.at(-1).text, ":wave: 와탭 계정 연결을 끊었어요. 다시 쓰려면 `/argus-login` 을 보내세요.");
+  assert.equal(f.links.get("T1", "U1"), null);
+  assert.ok(f.slashReplies.every((reply) => reply.response_type === "ephemeral"));
+  assert.equal(f.publicPosts.length + f.privatePosts.length, 0);
+});
+
+test("/argus-whoami 는 만료된 연결을 만료됐다고 알리고 /argus-login 으로 다시 연결하라고 한다", { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  saveLink(f, Date.now() - 1_000);
+  f.oauthClient.refresh = expiredRefresh;
+  await f.slash("/argus-whoami");
+  assert.deepEqual(f.slashReplies.map((reply) => reply.text), [":lock: 와탭 로그인이 만료됐어요. `/argus-login` 을 보내 다시 연결하세요."]);
+});
+
+test("/argus-help 는 사용법을 본인에게만 보여 주고, 글로 보낸 help 와 같은 안내에 슬래시 명령 네 개가 들어 있다", { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  await f.slash("/argus-help");
+  assert.equal(f.slashReplies.length, 1);
+  assert.equal(f.slashReplies[0].response_type, "ephemeral");
+  const text = String(f.slashReplies[0].text);
+  for (const name of ["/argus-login", "/argus-whoami", "/argus-logout", "/argus-help"]) assert.ok(text.includes(`\`${name}\``), name);
+  assert.match(text, /스레드/, "Slack 은 스레드 안에서 슬래시 명령을 받지 않는다");
+  await f.message("help");
+  assert.deepEqual(repliesOf(f), [text]);
+});
+
+test("슬래시 명령 이름의 앞부분은 SLACK_COMMAND_PREFIX 로 바꾼다 — 한 워크스페이스에 앱이 둘이면 이름이 겹치지 않아야 한다", { timeout: 5000 }, async (t) => {
+  const base = await fixture(t);
+  assert.deepEqual(base.commandNames().sort(), ["/argus-help", "/argus-login", "/argus-logout", "/argus-whoami"]);
+  const f = await fixture(t, true, true, { env: { SLACK_COMMAND_PREFIX: "argusdev" } });
+  assert.deepEqual(f.commandNames().sort(), ["/argusdev-help", "/argusdev-login", "/argusdev-logout", "/argusdev-whoami"]);
+  await f.slash("/argusdev-whoami");
+  assert.equal(f.slashReplies.at(-1).text, "연결된 와탭 계정이 없어요. `/argusdev-login` 을 보내 연결하세요.");
+  await f.slash("/argusdev-help");
+  const help = String(f.slashReplies.at(-1).text);
+  for (const name of ["/argusdev-login", "/argusdev-whoami", "/argusdev-logout", "/argusdev-help"]) assert.ok(help.includes(`\`${name}\``), name);
+  assert.doesNotMatch(help, /\/argus-/);
+});
+
+test("와탭 로그인 모드가 아니면 슬래시 명령은 토큰 등록 방식의 안내를 본인에게만 보여 주고, /argus-login 은 쓰지 않는다고 알린다", { timeout: 5000 }, async (t) => {
+  const f = await fixture(t, false, false);
+  await f.slash("/argus-help");
+  assert.equal(f.slashReplies.length, 1);
+  assert.match(f.slashReplies[0].text, /register <whatap-api-token>/);
+  await f.slash("/argus-login");
+  assert.equal(f.slashReplies.length, 2);
+  assert.match(f.slashReplies[1].text, /와탭 로그인을 쓰지 않아요.*`\/argus-help`/);
+  await f.slash("/argus-whoami");
+  assert.equal(f.slashReplies.length, 3);
+  assert.match(f.slashReplies[2].text, /데모 토큰으로 동작 중/);
+  await f.slash("/argus-logout");
+  assert.equal(f.slashReplies.length, 4);
+  assert.match(f.slashReplies[3].text, /등록된 정보 없음/);
+  assert.ok(f.slashReplies.every((reply) => reply.response_type === "ephemeral"));
+  assert.equal(f.publicPosts.length + f.privatePosts.length, 0);
+  assert.equal(f.counts().argusCalls, 0);
 });

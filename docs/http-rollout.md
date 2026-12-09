@@ -21,6 +21,7 @@
 | `SLACK_LISTEN_HOST=127.0.0.1` | 기본 loopback. 컨테이너 환경은 노출 경계를 확인한 뒤 변경 |
 | `SLACK_PUBLIC_URL=https://<승인된 도메인>` | 경로/query/자격증명이 없는 HTTPS origin |
 | `SLACK_APP_ID=A0AFUKNJ5SS` | 기존 앱 ID |
+| `SLACK_COMMAND_PREFIX` | 슬래시 명령 이름의 앞부분. 기본 `argus`(`/argus-login` 등). 앱 설정에 등록한 이름과 같아야 한다 |
 | `SLACK_SIGNING_SECRET` | Slack 요청 검증 |
 | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_STATE_SECRET` | 워크스페이스 설치 OAuth |
 | `SLACK_TOKENS_ENCRYPTION_KEY` | 설치 토큰과 와탭 연결 암호화. 기존 데이터와 같은 키 보존 |
@@ -53,6 +54,9 @@
 - `app_mentions:read`: 멘션 이벤트
 - `im:history`: DM 메시지 이벤트
 - `chat:write`: 답변 전송·수정·개인용 응답
+- `commands`: 슬래시 명령(`/argus-login`, `/argus-whoami`, `/argus-logout`, `/argus-help`)
+
+슬래시 명령의 Request URL은 이벤트와 같은 `/slack/events`다. 답은 `response_url`로 보내 명령을 친 사람에게만 보인다. 권한이 늘었으므로 이미 설치한 워크스페이스는 앱을 다시 설치해야 명령이 목록에 뜬다.
 
 코드는 별도 DM 개설·대화 목록 읽기·사용자 대신 메시지 쓰기를 하지 않으므로 `im:read`, `im:write`, 사용자 토큰 권한과 검색 권한을 요청하지 않는다.
 
@@ -78,7 +82,7 @@
 1. 운영 도메인·호스팅·지원 연락처·LLM 처리/보관 정책 확정. `/privacy`와 `/support`의 초안 고지와 개인 연락처는 승인된 운영 내용으로 교체한다. 이 페이지들을 현재 그대로 심사 자료로 제출하지 않는다.
 2. 승인된 와탭 인가 서버에 봇 클라이언트와 `/oauth/callback` 등록. Argus/front 사용자 Bearer 경로의 운영 지원을 담당자와 확인한다.
 3. 기존 Socket 봇을 유지한 채 HTTP 서비스·TLS·공개 URL과 서명 검증을 먼저 검증한다. 라이브 전환 시 두 서비스가 같은 DB를 동시에 갱신하지 않도록 배치/중단 계획을 정한다.
-4. 배포 승인 후 manifest의 세 주소를 실제 도메인으로 바꾸고 앱 설정에 적용한다. HTTP 수신 확인 전에 Socket Mode부터 끄지 않는다. 이 전환은 앱 전체에 영향을 준다.
+4. 배포 승인 후 manifest의 `example.invalid` 주소(이벤트, 상호작용, 설치 콜백, 슬래시 명령 네 개)를 실제 도메인으로 바꾸고 앱 설정에 적용한다. HTTP 수신 확인 전에 Socket Mode부터 끄지 않는다. 이 전환은 앱 전체에 영향을 준다. `commands` 권한이 늘었으므로 적용한 뒤 앱을 다시 설치한다.
 5. 별도 테스트 워크스페이스에서 설치 → 계정 없는 사용자 안내 → 와탭 로그인 → DM/멘션/버튼 → logout → 제거 → 재설치를 실제로 확인한다. 권한 변경에 따른 재동의도 확인한다.
    - 이전 메시지의 적용/취소 버튼도 검사한다. OAuth 모드에서는 새 버튼을 숨기는 것뿐 아니라, 기존 버튼에서 공용 토큰·쿠키 경로로 진입하지 않아야 한다.
    - 후속 질문의 ACK/메시지 전송을 지연한 상태에서 앱을 제거해도 새 로그인·토큰·대화 기록이 만들어지지 않는지 검사한다. 제거된 설치에서 pending 발급 및 늦은 OAuth 콜백 저장이 차단돼야 한다.

@@ -2,7 +2,15 @@
 import bolt from "@slack/bolt";
 import type { AppOptions } from "@slack/bolt";
 
-export const SLACK_BOT_SCOPES = ["app_mentions:read", "chat:write", "im:history"];
+export const SLACK_BOT_SCOPES = ["app_mentions:read", "chat:write", "im:history", "commands"];
+
+/** 슬래시 명령으로도 받는 명령. 이름은 `/<prefix>-<kind>` 이고, Slack 앱 설정에 같은 이름으로 등록해야 입력창 목록에 뜬다. */
+export const SLACK_COMMAND_KINDS = ["login", "whoami", "logout", "help"] as const;
+export type SlackCommandKind = (typeof SLACK_COMMAND_KINDS)[number];
+
+export function slashCommandName(prefix: string, kind: SlackCommandKind): string {
+  return `/${prefix}-${kind}`;
+}
 
 export interface SlackSettings {
   transport: "socket" | "http";
@@ -17,6 +25,8 @@ export interface SlackSettings {
   appId: string;
   port: number;
   listenHost: string;
+  /** 슬래시 명령 이름의 앞부분(`/<prefix>-login`). 한 워크스페이스에 이 봇의 앱이 둘이면 서로 달라야 한다. */
+  commandPrefix: string;
 }
 
 export function loadSlackSettings(env: Record<string, string | undefined>): SlackSettings {
@@ -58,6 +68,11 @@ export function loadSlackSettings(env: Record<string, string | undefined>): Slac
     }
     publicUrl = url.origin;
   }
+  // Slack 명령 이름은 소문자·숫자·`-`·`_` 만 쓰고 `/` 포함 32자까지다. 가장 긴 이름이 `/<prefix>-logout` 이다.
+  const commandPrefix = env.SLACK_COMMAND_PREFIX || "argus";
+  if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(commandPrefix)) {
+    throw new Error("SLACK_COMMAND_PREFIX 는 소문자·숫자로 시작하는 24자 이하(소문자, 숫자, -, _)여야 해요");
+  }
   const port = Number(env.SLACK_HTTP_PORT || env.SLACK_OAUTH_PORT || 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("SLACK_HTTP_PORT (또는 SLACK_OAUTH_PORT) 는 1~65535 정수여야 해요");
@@ -75,6 +90,7 @@ export function loadSlackSettings(env: Record<string, string | undefined>): Slac
     appId: env.SLACK_APP_ID || "A0AFUKNJ5SS",
     port,
     listenHost: env.SLACK_LISTEN_HOST || "127.0.0.1",
+    commandPrefix,
   };
 }
 
