@@ -83,10 +83,10 @@ import {
   loginStartUrl,
 } from "./oauth-http.js";
 import { splitForSlack, toSlackMrkdwn } from "./slack-format.js";
-import { createSlackApp, loadSlackSettings } from "./slack-app.js";
+import { SLACK_COMMAND_KINDS, createSlackApp, loadSlackSettings, slashCommandName } from "./slack-app.js";
 import { createSlackFailureHandler } from "./slack-failure-log.js";
 import { createSlackLifecycleHandlers } from "./slack-lifecycle.js";
-import { ACCOUNT_SETUP_GUIDANCE, WHATAP_LOGIN_HELP } from "./onboarding.js";
+import { ACCOUNT_SETUP_GUIDANCE, whatapLoginHelp } from "./onboarding.js";
 import { TurnQueue } from "./turn-queue.js";
 import { UserTokenStore, maskToken, type UserCreds } from "./user-tokens.js";
 import { WhatapLinkStore } from "./whatap-links.js";
@@ -1622,6 +1622,43 @@ async function main() {
     });
   });
 
+  // ── 슬래시 명령 (/argus-login 등) ───────────────────────────
+  // 입력창에 / 를 치면 Slack 이 목록으로 보여 준다. 글로 보내는 login·whoami·logout·help 와 같은 처리기를 쓴다.
+  // 답은 response_url 로 보내 명령을 친 사람에게만 보인다 — 로그인 링크가 채널에 남지 않고, 봇이 없는 채널에서도 답한다.
+  for (const kind of SLACK_COMMAND_KINDS) {
+    app.command(slashCommandName(SLACK_SETTINGS.commandPrefix, kind), async ({ command, ack, respond }) => {
+      const teamId = command.team_id ?? "";
+      const userId = command.user_id ?? "";
+      // 삭제 세대는 첫 await(ACK) 전에 고정한다. 그 사이 앱을 지우고 다시 설치해도 이 명령은 버린다.
+      const history = /^T[A-Z0-9]+$/.test(teamId) && isWorkspaceActive(teamId)
+        ? threadHistory.forWorkspace(teamId) : undefined;
+      await ack();
+      if (!history?.isActive() || !isWorkspaceActive(teamId) || !userId) return;
+      const reply = (args: { text: string }) => respond({ text: args.text, response_type: "ephemeral" });
+      if (whatapLogin) {
+        await handleWhatapLoginCommand({ kind }, whatapLogin, {
+          teamId,
+          userId,
+          // 어디서 치든 본인에게만 보이는 답이라 DM 과 같은 길(say)로 보낸다.
+          isDm: true,
+          channel: command.channel_id ?? "",
+          say: reply,
+          client: { chat: { postEphemeral: ({ text }) => reply({ text }) } },
+          loginCommand: slashCommandName(SLACK_SETTINGS.commandPrefix, "login"),
+        });
+        return;
+      }
+      // 토큰 등록 방식(와탭 로그인 모드가 아님)에는 login 이 없다. 나머지는 글 명령과 같은 처리기로 간다.
+      if (kind === "login") {
+        await reply({
+          text: `:information_source: 이 봇은 와탭 로그인을 쓰지 않아요. \`${slashCommandName(SLACK_SETTINGS.commandPrefix, "help")}\` 로 사용법을 확인하세요.`,
+        });
+        return;
+      }
+      await handleCommand({ kind }, { userId, isDm: true, say: reply, tokenStore });
+    });
+  }
+
   if (SLACK_SETTINGS.transport === "http") {
     await app.start({ port: SLACK_SETTINGS.port, host: SLACK_SETTINGS.listenHost });
     console.log(`[argus-slack-bot] listening (HTTP) http://${SLACK_SETTINGS.listenHost}:${SLACK_SETTINGS.port}/slack/events`);
@@ -1695,6 +1732,8 @@ interface PrivateReplyContext {
   isDm: boolean;
   channel: string;
   threadTs?: string;
+  /** 슬래시 명령으로 들어왔으면 그 login 명령 이름(`/argus-login`). 안내 문장에서 `login` 대신 쓴다. */
+  loginCommand?: string;
   say: (args: { text: string; thread_ts?: string; blocks?: unknown[] }) => Promise<unknown>;
   client: {
     chat: {
@@ -1779,9 +1818,11 @@ async function handleWhatapLoginCommand(
   rt: WhatapLoginRuntime,
   ctx: PrivateReplyContext,
 ): Promise<void> {
+  // 다시 연결하라고 안내할 때 쓰는 명령. 슬래시 명령으로 온 사람에게는 슬래시 명령으로 알려 준다.
+  const login = `\`${ctx.loginCommand ?? "login"}\``;
   switch (cmd.kind) {
     case "help":
-      await ctx.say({ text: WHATAP_LOGIN_HELP, thread_ts: ctx.threadTs });
+      await ctx.say({ text: whatapLoginHelp(SLACK_SETTINGS.commandPrefix), thread_ts: ctx.threadTs });
       return;
     case "login":
       await sendWhatapLoginLink(rt, ctx);
@@ -1789,7 +1830,7 @@ async function handleWhatapLoginCommand(
     case "whoami": {
       const link = rt.store.get(ctx.teamId, ctx.userId);
       if (!link) {
-        await replyPrivately(ctx, "연결된 와탭 계정이 없어요. `login` 을 보내 연결하세요.");
+        await replyPrivately(ctx, `연결된 와탭 계정이 없어요. ${login} 을 보내 연결하세요.`);
         return;
       }
       // 저장된 연결이 있어도 로그인 서버가 refresh 를 거절하면(오래 안 씀 등) 쓸 수 없다. 실제로 확인한다.
@@ -1800,8 +1841,8 @@ async function handleWhatapLoginCommand(
           await replyPrivately(
             ctx,
             err.expired
-              ? ":lock: 와탭 로그인이 만료됐어요. `login` 을 보내 다시 연결하세요."
-              : "연결된 와탭 계정이 없어요. `login` 을 보내 연결하세요.",
+              ? `:lock: 와탭 로그인이 만료됐어요. ${login} 을 보내 다시 연결하세요.`
+              : `연결된 와탭 계정이 없어요. ${login} 을 보내 연결하세요.`,
           );
           return;
         }
@@ -1820,7 +1861,7 @@ async function handleWhatapLoginCommand(
       await replyPrivately(
         ctx,
         removed
-          ? ":wave: 와탭 계정 연결을 끊었어요. 다시 쓰려면 `login` 을 보내세요."
+          ? `:wave: 와탭 계정 연결을 끊었어요. 다시 쓰려면 ${login} 을 보내세요.`
           : "연결된 와탭 계정이 없어요.",
       );
       return;

@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import bolt from "@slack/bolt";
 
-import { createSlackApp, loadSlackSettings, slackAppOptions } from "./slack-app.js";
+import { SLACK_COMMAND_KINDS, createSlackApp, loadSlackSettings, slackAppOptions, slashCommandName } from "./slack-app.js";
 import { createSlackFailureHandler } from "./slack-failure-log.js";
 
 const SIGNING_SECRET = "test-signing-secret-not-a-real-credential";
@@ -75,6 +75,51 @@ test("HTTP: signed Slack DM reaches Bolt and replies through Web API without an 
   assert.equal(slack.posts[0].text, "help received");
 });
 
+test("HTTP: a signed slash command reaches its listener on /slack/events and is answered through its response_url", { timeout: 5000 }, async (t) => {
+  const replies: Record<string, unknown>[] = [];
+  let resolveReply!: () => void;
+  const replied = new Promise<void>((resolve) => { resolveReply = resolve; });
+  const slack = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/auth.test") {
+      res.end(JSON.stringify({ ok: true, team_id: "T1", bot_id: "B1", user_id: "UBOT" }));
+    } else if (req.url === "/response") {
+      replies.push(JSON.parse(Buffer.concat(chunks).toString()));
+      res.end(JSON.stringify({ ok: true }));
+      resolveReply();
+    } else {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ ok: false, error: "unexpected_test_api" }));
+    }
+  });
+  await new Promise<void>((resolve) => slack.listen(0, "127.0.0.1", resolve));
+  t.after(() => { slack.closeAllConnections(); slack.close(); });
+  const slackUrl = `http://127.0.0.1:${(slack.address() as AddressInfo).port}/`;
+  const settings = loadSlackSettings(HTTP_ENV);
+  const app = createSlackApp(settings, { clientOptions: { slackApiUrl: slackUrl }, logLevel: bolt.LogLevel.ERROR });
+  const name = slashCommandName(settings.commandPrefix, "help");
+  app.command(name, async ({ ack, respond }) => {
+    await ack();
+    await respond({ text: "help received", response_type: "ephemeral" });
+  });
+  const server = await app.start({ port: 0, host: "127.0.0.1" });
+  t.after(() => app.stop());
+  // Slack posts slash commands form-encoded to the same request URL the manifest registers for events.
+  const body = new URLSearchParams({
+    command: name, text: "", team_id: "T1", user_id: "U1", channel_id: "C1", api_app_id: "A1",
+    trigger_id: "1.2.synthetic", response_url: `${slackUrl}response`,
+  }).toString();
+  const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/slack/events`, {
+    method: "POST", headers: { ...signedHeaders(body), "Content-Type": "application/x-www-form-urlencoded" }, body,
+  });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "", "an empty ACK shows nothing in the channel");
+  await replied;
+  assert.deepEqual(replies, [{ text: "help received", response_type: "ephemeral" }]);
+});
+
 test("transport settings reject unknown modes and missing HTTP signing/authentication settings", () => {
   assert.throws(() => loadSlackSettings({ ...HTTP_ENV, SLACK_TRANSPORT: "htpt" }), /SLACK_TRANSPORT/);
   assert.throws(() => loadSlackSettings({ ...HTTP_ENV, SLACK_SIGNING_SECRET: "" }), /SLACK_SIGNING_SECRET/);
@@ -112,7 +157,7 @@ test("multi-workspace HTTP install uses persisted installation store and the min
   assert.equal(target.pathname, "/oauth/v2/authorize");
   assert.equal(target.searchParams.get("client_id"), "client-test");
   assert.equal(target.searchParams.get("redirect_uri"), "https://bot.example.com/slack/oauth_redirect");
-  assert.deepEqual(target.searchParams.get("scope")?.split(",").sort(), ["app_mentions:read", "chat:write", "im:history"]);
+  assert.deepEqual(target.searchParams.get("scope")?.split(",").sort(), ["app_mentions:read", "chat:write", "commands", "im:history"]);
   assert.ok(target.searchParams.get("state"));
   assert.ok(response.headers.get("set-cookie"));
   assert.equal(await (await fetch(origin)).text(), "landing");
@@ -131,6 +176,18 @@ test("public HTTP configuration fails closed on partial OAuth, missing encryptio
   const settings = loadSlackSettings({ ...HTTP_ENV, SLACK_HTTP_PORT: "3902" });
   assert.equal(settings.port, 3902);
   assert.equal(settings.listenHost, "127.0.0.1");
+});
+
+test("slash command prefix defaults to argus and rejects names Slack would not accept", () => {
+  assert.equal(loadSlackSettings(HTTP_ENV).commandPrefix, "argus");
+  assert.equal(loadSlackSettings({ ...HTTP_ENV, SLACK_COMMAND_PREFIX: "" }).commandPrefix, "argus");
+  assert.equal(loadSlackSettings({ ...HTTP_ENV, SLACK_COMMAND_PREFIX: "argusdev" }).commandPrefix, "argusdev");
+  // Slack command names are lowercase without spaces, at most 32 characters including the slash.
+  assert.equal(loadSlackSettings({ ...HTTP_ENV, SLACK_COMMAND_PREFIX: "a".repeat(24) }).commandPrefix.length, 24);
+  for (const value of ["Argus", "argus dev", "/argus", "-argus", "argus!", "a".repeat(25)]) {
+    assert.throws(() => loadSlackSettings({ ...HTTP_ENV, SLACK_COMMAND_PREFIX: value }), /SLACK_COMMAND_PREFIX/, value);
+  }
+  for (const kind of SLACK_COMMAND_KINDS) assert.ok(slashCommandName("a".repeat(24), kind).length <= 32, kind);
 });
 
 test("Socket remains the default, including existing local partial installer configuration", () => {

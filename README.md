@@ -9,6 +9,9 @@ Slack 워크스페이스에서 `@argus` 멘션으로 WhaTap 도메인 질의응�
 - 알림 설정 변경은 미리보기의 [적용]으로만 일어나고, front가 `/argus/v1/event-rules/apply`에서 `whatap:write`를 확인한다. 허락이 없으면 나에게만 보이는 링크로 다시 허락받는다. [적용]·[취소]는 OPM 조치 버튼처럼 물어본 사람만 누를 수 있다 — 확인 토큰은 Slack 에 싣지 않고 봇 메모리에만 두며, 다른 사람이 누르면 아무것도 부르지 않고 그 사람에게만 알린다.
 
 - `login`으로 와탭 계정 연결, `whoami`로 계정 확인, `logout`으로 연결 해제.
+- 같은 명령을 슬래시 명령으로도 받는다: `/argus-login`, `/argus-whoami`, `/argus-logout`, `/argus-help`. 입력창에 `/`를 치면 목록에 뜨고, 답은 명령을 친 사람에게만 보인다. Slack은 스레드 안에서 슬래시 명령을 받지 않는다.
+  - Slack 앱 설정에 네 명령과 `commands` 권한을 등록하고 앱을 다시 설치해야 목록에 뜬다(`slack-manifest.http.json`).
+  - 슬래시 명령 이름은 앱끼리 구분되지 않아, 한 워크스페이스에 이 봇의 앱이 둘이면 나중에 설치한 앱이 받는다. 시험용 앱은 `SLACK_COMMAND_PREFIX`로 앞부분을 바꾼다(예: `argusdev` → `/argusdev-login`).
 - 기본은 기존 Socket Mode. `SLACK_TRANSPORT=http`로 서명 검증 HTTP 수신을 선택할 수 있다.
 - [HTTP 배포 준비](docs/http-rollout.md): 설정, 두 OAuth 콜백, 최소 권한, 삭제 처리, 전환 순서와 운영 전제.
 - [실제 Slack DM E2E 기록](docs/e2e-2026-11-03.md): 로컬 사용자 로그인·CPU 답변·계정 확인. 운영 배포 완료를 의미하지 않는다.

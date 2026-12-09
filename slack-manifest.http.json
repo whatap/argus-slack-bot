@@ -14,12 +14,38 @@
     "bot_user": {
       "display_name": "whatap-argus",
       "always_online": true
-    }
+    },
+    "slash_commands": [
+      {
+        "command": "/argus-login",
+        "url": "https://slack-bot.example.invalid/slack/events",
+        "description": "와탭 계정으로 로그인해 봇과 연결해요",
+        "should_escape": false
+      },
+      {
+        "command": "/argus-whoami",
+        "url": "https://slack-bot.example.invalid/slack/events",
+        "description": "연결된 와탭 계정을 확인해요",
+        "should_escape": false
+      },
+      {
+        "command": "/argus-logout",
+        "url": "https://slack-bot.example.invalid/slack/events",
+        "description": "와탭 계정 연결을 끊어요",
+        "should_escape": false
+      },
+      {
+        "command": "/argus-help",
+        "url": "https://slack-bot.example.invalid/slack/events",
+        "description": "사용법을 보여 줘요",
+        "should_escape": false
+      }
+    ]
   },
   "oauth_config": {
     "redirect_urls": ["https://slack-bot.example.invalid/slack/oauth_redirect"],
     "scopes": {
-      "bot": ["app_mentions:read", "chat:write", "im:history"]
+      "bot": ["app_mentions:read", "chat:write", "im:history", "commands"]
     }
   },
   "settings": {
