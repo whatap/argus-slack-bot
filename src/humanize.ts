@@ -47,6 +47,21 @@ export function humanizeError(err: unknown, opts: HumanizeOptions = {}): string 
     }
   }
 
+  // 봇이 기다리다 끊은 경우 (argus-direct.ts 의 ArgusTimeoutError: `argus timeout [idle|total] after Ns`).
+  // 권한이 막힌 것이 아니라 답이 늦은 것이라, 얼마나 기다렸는지와 다시 묻는 법을 알려 준다.
+  const argusTimeout = msg.match(/argus timeout \[(idle|total)\] after (\d+)s/);
+  if (argusTimeout) {
+    const secs = Number(argusTimeout[2]);
+    const waited = secs >= 60 ? `${Math.round(secs / 60)}분` : `${secs}초`;
+    if (argusTimeout[1] === "total") {
+      return `:hourglass_flowing_sand: *답이 ${waited} 안에 끝나지 않아 기다리기를 멈췄어요.* 프로젝트와 조건을 한 번에 적어 다시 질문해 주세요.`;
+    }
+    return (
+      `:hourglass_flowing_sand: *argus 가 ${waited} 동안 응답이 없어 기다리기를 멈췄어요.* 잠시 후 다시 질문해 주세요.\n` +
+      "여러 번 해도 같으면 운영자에게 알려 주세요."
+    );
+  }
+
   // argus 가 SSE 로 알려 준 오류 (argus-direct.ts 의 ArgusStreamError: `argus error [CODE]: 문구`).
   // 어느 모델을 쓰는지는 argus 만 안다. 아래 Anthropic 분기는 봇이 Claude 를 직접 부르는 경로의 것이라,
   // 여기서 먼저 받지 않으면 argus 의 오류에도 "Anthropic" 이 붙는다.
