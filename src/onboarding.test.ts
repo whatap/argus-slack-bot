@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ACCOUNT_SETUP_GUIDANCE, whatapLoginHelp } from "./onboarding.js";
 
-const WHATAP_LOGIN_HELP = whatapLoginHelp("argus");
+const WHATAP_LOGIN_HELP = whatapLoginHelp("whatap");
 
 test("Slack help and login guidance support users without a WhaTap account", () => {
   assert.match(ACCOUNT_SETUP_GUIDANCE, /계정이 없/);

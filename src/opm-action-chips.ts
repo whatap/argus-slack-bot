@@ -369,7 +369,7 @@ export function describeOpmError(op: OpmOp, httpStatus: number, body: Record<str
     case "token_not_found":
       // [상태 확인]에서 모른다면 보관 기간이 지난 것이다 — 결재 뒤 이미 실행됐을 수 있어 «실행 안 함» 이라 하지 않는다.
       if (op === "check") {
-        return retire(":grey_question: 기록 없음", ":grey_question: 이 조치안의 기록이 argus 에 남아 있지 않아요(보관 기간이 지났을 수 있어요). 실행 여부는 OPM 실행 이력에서 확인해 주세요.");
+        return retire(":grey_question: 기록 없음", ":grey_question: 이 조치안의 기록이 WhaTap AI에 남아 있지 않아요(보관 기간이 지났을 수 있어요). 실행 여부는 OPM 실행 이력에서 확인해 주세요.");
       }
       return retire(":hourglass: 만료됨", ":hourglass: 확인 시간이 지나 실행하지 않았어요. 같은 내용을 다시 물어봐 주세요.");
     case "token_expired":

@@ -20,30 +20,30 @@ export function humanizeError(err: unknown, opts: HumanizeOptions = {}): string 
     const status = Number(argusHttp[1]);
     if (opts.whatapLogin && status === 401) {
       return (
-        ":lock: *argus 인증 실패 (401)* argus 가 와탭 로그인 토큰을 받지 않았어요.\n" +
+        ":lock: *WhaTap AI 인증 실패 (401)* WhaTap AI가 와탭 로그인 토큰을 받지 않았어요.\n" +
         "`login` 으로 다시 연결해도 같으면 운영자에게 알리세요."
       );
     }
     if (opts.whatapLogin && status === 403) {
-      return ":no_entry: *argus 권한 없음 (403)* 내 와탭 계정으로는 볼 수 없는 요청이에요.";
+      return ":no_entry: *WhaTap AI 권한 없음 (403)* 내 와탭 계정으로는 볼 수 없는 요청이에요.";
     }
     if (status === 401) {
       return (
-        ":lock: *argus 인증 실패 (401)* — cookie 만료/미등록.\n" +
+        ":lock: *WhaTap AI 인증 실패 (401)* — cookie 만료/미등록.\n" +
         "DM 으로 `cookie <JSESSIONID=...>` 갱신 후 다시 질문해 주세요."
       );
     }
     if (status === 403) {
       return (
-        ":no_entry: *argus 권한 없음 (403)* — 이 pcode 접근 불가 또는 cookie 무효.\n" +
+        ":no_entry: *WhaTap AI 권한 없음 (403)* — 이 pcode 접근 불가 또는 cookie 무효.\n" +
         "다른 cookie 로 재시도하거나 운영자에게 권한 확인 요청."
       );
     }
     if (status === 404) {
-      return ":mag: *argus 404* — 엔드포인트 없음. 봇/argus 버전 mismatch 가능성.";
+      return ":mag: *WhaTap AI 404* — 엔드포인트 없음. 봇/WhaTap AI 버전 mismatch 가능성.";
     }
     if (status >= 500) {
-      return `:rotating_light: *argus 서버 에러 (${status})* — 일시 장애. 잠시 후 재시도하거나 운영자에게 알림.`;
+      return `:rotating_light: *WhaTap AI 서버 에러 (${status})* — 일시 장애. 잠시 후 재시도하거나 운영자에게 알림.`;
     }
   }
 
@@ -57,7 +57,7 @@ export function humanizeError(err: unknown, opts: HumanizeOptions = {}): string 
       return `:hourglass_flowing_sand: *답이 ${waited} 안에 끝나지 않아 기다리기를 멈췄어요.* 프로젝트와 조건을 한 번에 적어 다시 질문해 주세요.`;
     }
     return (
-      `:hourglass_flowing_sand: *argus 가 ${waited} 동안 응답이 없어 기다리기를 멈췄어요.* 잠시 후 다시 질문해 주세요.\n` +
+      `:hourglass_flowing_sand: *WhaTap AI가 ${waited} 동안 응답이 없어 기다리기를 멈췄어요.* 잠시 후 다시 질문해 주세요.\n` +
       "여러 번 해도 같으면 운영자에게 알려 주세요."
     );
   }
@@ -72,12 +72,12 @@ export function humanizeError(err: unknown, opts: HumanizeOptions = {}): string 
       // argus 는 429·rate limit 과 함께 모델 계정의 한도·잔액 소진(quota)도 이 코드로 보낸다.
       // 뒤쪽은 기다려도 풀리지 않으므로 운영자에게 알리는 길을 같이 안내한다.
       return (
-        ":hourglass_flowing_sand: *AI 답변을 받지 못했어요 (RATE_LIMITED)* argus 가 쓰는 AI 모델이 요청을 받지 않았어요. 잠시 후 다시 질문해 주세요.\n" +
+        ":hourglass_flowing_sand: *AI 답변을 받지 못했어요 (RATE_LIMITED)* WhaTap AI가 쓰는 AI 모델이 요청을 받지 않았어요. 잠시 후 다시 질문해 주세요.\n" +
         "여러 번 해도 같으면 모델 사용 한도가 찬 것일 수 있으니 운영자에게 알려 주세요."
       );
     }
     if (code === "OVERLOADED") {
-      return ":hourglass_flowing_sand: *AI 답변을 받지 못했어요 (OVERLOADED)* argus 가 쓰는 AI 모델이 혼잡해요. 잠시 후 다시 질문해 주세요.";
+      return ":hourglass_flowing_sand: *AI 답변을 받지 못했어요 (OVERLOADED)* WhaTap AI가 쓰는 AI 모델이 혼잡해요. 잠시 후 다시 질문해 주세요.";
     }
   }
 
@@ -95,7 +95,7 @@ export function humanizeError(err: unknown, opts: HumanizeOptions = {}): string 
     /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|socket hang up/i.test(msg)
   ) {
     return (
-      `:satellite_antenna: *argus 도달 불가* — 네트워크 또는 봇/argus 호스트 문제.\n` +
+      `:satellite_antenna: *WhaTap AI 도달 불가* — 네트워크 또는 봇/WhaTap AI 호스트 문제.\n` +
       `운영자에게 알림: \`${msg}\``
     );
   }
@@ -117,5 +117,5 @@ export function humanizeError(err: unknown, opts: HumanizeOptions = {}): string 
   }
 
   // 그 외 — 원본 메시지 + 디버그 hint
-  return `:warning: argus 호출 실패: \`${msg}\``;
+  return `:warning: WhaTap AI 호출 실패: \`${msg}\``;
 }

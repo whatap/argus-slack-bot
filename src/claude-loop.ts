@@ -286,7 +286,7 @@ export async function runClaudeWithMcp(
             ) {
               recommendedQuestionsOut = directResult.recommendedQuestions;
             }
-            result = directResult.text || "(argus 응답 없음)";
+            result = directResult.text || "(WhaTap AI 응답 없음)";
             // argus 의 message_stop.actions (chip) 그대로 chipActions 에 누적.
             // 봇이 Slack Block Kit button 으로 변환해서 같이 전송.
             if (directResult.actions && directResult.actions.length > 0) {

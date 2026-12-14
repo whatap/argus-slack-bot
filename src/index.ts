@@ -261,7 +261,7 @@ function parseCommand(text: string, whatapLogin = false): ParsedCommand | null {
 }
 
 const HELP_MESSAGE = [
-  "*argus 봇 사용법*",
+  "*WhaTap AI 사용법*",
   "",
   "*등록 (DM 으로만 보내세요 — 채널 노출 금지):*",
   "• `register <whatap-api-token>` — WhaTap Console 에서 발급받은 토큰 등록",
@@ -272,7 +272,7 @@ const HELP_MESSAGE = [
   "• `logout` — 등록된 creds 삭제",
   "",
   "*질의:*",
-  "• 채널에서 `@argus <질문>` 또는 DM 으로 자유 형식",
+  "• 채널에서 `@WhaTap AI <질문>` 또는 DM 으로 자유 형식",
   "",
   "토큰 발급: WhaTap Console → 계정 설정 → API Token",
 ].join("\n");
@@ -639,7 +639,7 @@ async function main() {
     let placeholderTs: string | undefined;
     try {
       const placed = (await say({
-        text: "_argus 가 응답 준비 중..._",
+        text: "_WhaTap AI가 응답 준비 중..._",
         thread_ts: threadTs,
       })) as { ts?: string } | undefined;
       placeholderTs = placed?.ts;
@@ -1988,7 +1988,7 @@ async function handleCommand(
         await say({
           text:
             ":warning: 보안상 `register` 는 DM 으로만 받습니다. " +
-            "@argus 멘션 말고 직접 DM 보내주세요.",
+            "@WhaTap AI 멘션 말고 직접 DM 보내주세요.",
           thread_ts: threadTs,
         });
         return;
@@ -2013,7 +2013,7 @@ async function handleCommand(
           existing?.argusCookie
             ? "기존 cookie 유지."
             : "더 깊은 답변(`ask_whatap_expert`) 원하면 `cookie <JSESSIONID=...>` 도 등록.",
-          "이제 `@argus <질문>` 또는 DM 으로 질의 가능.",
+          "이제 `@WhaTap AI <질문>` 또는 DM 으로 질의 가능.",
         ].join("\n"),
         thread_ts: threadTs,
       });
@@ -2083,10 +2083,10 @@ function renderToolFooter(log: ToolCallEntry[]): string {
 function composeStepStreamingBody(snap: DirectRouteSnap): string {
   const parts: string[] = [];
   if (snap.steps.length === 0 && !snap.text) {
-    return "_argus 가 답변 준비 중..._";
+    return "_WhaTap AI가 답변 준비 중..._";
   }
   if (snap.steps.length > 0) {
-    parts.push(":hourglass_flowing_sand: *argus 진행 중*");
+    parts.push(":hourglass_flowing_sand: *WhaTap AI 진행 중*");
     for (const s of snap.steps) {
       const desc = describeArgusSubTool(s.name);
       const mark = s.doneAt ? ":white_check_mark:" : ":hourglass_flowing_sand:";
@@ -2249,7 +2249,7 @@ function composeStreamingBody(args: {
   if (args.text) {
     parts.push(toSlackMrkdwn(args.text));
   } else {
-    parts.push("_argus 가 답변 중..._");
+    parts.push("_WhaTap AI가 답변 중..._");
   }
   if (args.toolInProgress) {
     if (args.toolInProgress.subTool) {

@@ -69,7 +69,7 @@ export function loadSlackSettings(env: Record<string, string | undefined>): Slac
     publicUrl = url.origin;
   }
   // Slack 명령 이름은 소문자·숫자·`-`·`_` 만 쓰고 `/` 포함 32자까지다. 가장 긴 이름이 `/<prefix>-logout` 이다.
-  const commandPrefix = env.SLACK_COMMAND_PREFIX || "argus";
+  const commandPrefix = env.SLACK_COMMAND_PREFIX || "whatap";
   if (!/^[a-z0-9][a-z0-9_-]{0,23}$/.test(commandPrefix)) {
     throw new Error("SLACK_COMMAND_PREFIX 는 소문자·숫자로 시작하는 24자 이하(소문자, 숫자, -, _)여야 해요");
   }
