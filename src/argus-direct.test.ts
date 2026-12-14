@@ -8,6 +8,7 @@ import { beforeEach, test } from "node:test";
 
 import {
   ArgusStreamError,
+  ArgusTimeoutError,
   __resetSubToolWarnings,
   askWhatapExpertDirect,
   describeArgusSubTool,
@@ -335,3 +336,106 @@ test("argus 의 error 이벤트는 종류(code)를 가진 오류로 던진다", 
   );
 });
 
+
+// ── 기다리는 시간: 조용한 시간(idle)과 전체 시간(total) ─────────────────────
+// argus 는 도구를 여러 번 부르는 질문(알림 설정 등)에 2분 넘게 쓴다. 이벤트가 오는 동안은 기다리고,
+// 조용해졌거나 전체 상한을 넘겼을 때만 끊는다. 끊은 쪽이 봇이면 AbortError 가 아니라 이유를 알려 준다.
+// 가짜 전송은 실제 fetch 처럼 signal 이 끊기면 본문 스트림을 오류로 닫는다.
+const sseEvent = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+const textChunk = (text: string) => sseEvent("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } });
+
+async function askWithTimedStream(
+  timeouts: { totalMs: number; idleMs: number },
+  /** [기다릴 ms, 보낼 조각]. 조각이 null 이면 스트림을 닫는다. 다 보내고 닫지 않으면 열린 채 조용해진다. */
+  script: Array<[number, string | null]>,
+  opts: { neverRespond?: boolean } = {},
+) {
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  globalThis.fetch = (async (_input: unknown, init?: { signal?: AbortSignal }) => {
+    const signal = init?.signal;
+    if (opts.neverRespond) {
+      return await new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      });
+    }
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        let closed = false;
+        signal?.addEventListener("abort", () => {
+          if (closed) return;
+          closed = true;
+          controller.error(signal.reason);
+        });
+        let at = 0;
+        for (const [wait, chunk] of script) {
+          at += wait;
+          timers.push(
+            setTimeout(() => {
+              if (closed) return;
+              if (chunk === null) {
+                closed = true;
+                controller.close();
+              } else {
+                controller.enqueue(encoder.encode(chunk));
+              }
+            }, at),
+          );
+        }
+      },
+    });
+    return new Response(body, { status: 200 });
+  }) as typeof fetch;
+  console.log = () => {};
+  try {
+    return await askWhatapExpertDirect(
+      { url: "https://argus.invalid", apiToken: "", accessToken: "synthetic-access", timeouts },
+      { query: "알림 설정해 줘" },
+      () => {},
+    );
+  } finally {
+    for (const t of timers) clearTimeout(t);
+    globalThis.fetch = realFetch;
+    console.log = realLog;
+  }
+}
+
+test("이벤트가 계속 오면 조용한 시간 제한보다 오래 걸려도 답을 끝까지 받는다", async () => {
+  // 40ms 마다 한 조각씩 8번(320ms) — idle 150ms 보다 길지만 조각 사이는 짧다.
+  const script: Array<[number, string | null]> = [];
+  for (let i = 0; i < 8; i++) script.push([40, textChunk(`${i}`)]);
+  script.push([10, sseEvent("message_stop", { type: "message_stop", conversationId: "conv-1" })], [5, null]);
+  const result = await askWithTimedStream({ totalMs: 5_000, idleMs: 150 }, script);
+  assert.equal(result.text, "01234567");
+  assert.equal(result.conversationId, "conv-1");
+});
+
+test("이벤트가 오다가 조용해지면 idle 로 끊고 이유를 알려 준다", async () => {
+  await assert.rejects(
+    askWithTimedStream({ totalMs: 5_000, idleMs: 80 }, [[10, textChunk("조회 중")]]),
+    (err: unknown) => err instanceof ArgusTimeoutError && err.kind === "idle" && /^argus timeout \[idle\] after /.test(err.message),
+  );
+});
+
+test("이벤트가 계속 와도 전체 상한을 넘기면 total 로 끊는다", async () => {
+  const script: Array<[number, string | null]> = [];
+  for (let i = 0; i < 40; i++) script.push([25, textChunk(".")]);
+  await assert.rejects(
+    askWithTimedStream({ totalMs: 200, idleMs: 5_000 }, script),
+    (err: unknown) => err instanceof ArgusTimeoutError && err.kind === "total",
+  );
+});
+
+test("응답 머리가 오기 전에 멈춰 있어도 idle 로 끊는다", async () => {
+  await assert.rejects(
+    askWithTimedStream({ totalMs: 5_000, idleMs: 80 }, [], { neverRespond: true }),
+    (err: unknown) => err instanceof ArgusTimeoutError && err.kind === "idle",
+  );
+});
+
+test("시간 제한 오류는 걸린 시간을 초로 적는다 (안내 문구가 이 값을 읽는다)", () => {
+  assert.equal(new ArgusTimeoutError("total", 600).message, "argus timeout [total] after 600s");
+  assert.equal(new ArgusTimeoutError("idle", 180).message, "argus timeout [idle] after 180s");
+});

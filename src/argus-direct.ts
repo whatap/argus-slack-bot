@@ -23,6 +23,8 @@ export interface ArgusDirectConfig {
   /** 와탭 로그인 access token. 있으면 front 의 /argus/v1/chat 에 Authorization: Bearer 로만 보낸다
    *  (cookie·X-Argus-Token 을 함께 싣지 않는다). */
   accessToken?: string;
+  /** 기다리는 시간. 없으면 TOTAL_TIMEOUT_MS · IDLE_TIMEOUT_MS. 테스트가 짧게 줄이려고 쓴다. */
+  timeouts?: { totalMs?: number; idleMs?: number };
 }
 
 /** argus 가 SSE 시작 전에 HTTP 오류로 거절한 경우. status 로 재시도 여부를 판단한다. */
@@ -49,6 +51,21 @@ export class ArgusStreamError extends Error {
   ) {
     super(`argus error [${code}]: ${detail}`);
     this.name = "ArgusStreamError";
+  }
+}
+
+/**
+ * 정한 시간 안에 argus 의 답이 끝나지 않아 봇이 연결을 끊은 경우.
+ * idle 은 argus 가 그만큼 아무것도 보내지 않았다는 뜻이고, total 은 이벤트는 오는데 전체 상한을 넘겼다는 뜻이다.
+ * 전송 계층은 이때 "This operation was aborted" 만 던져서, 사용자가 권한이 막힌 것으로 읽었다.
+ */
+export class ArgusTimeoutError extends Error {
+  constructor(
+    readonly kind: "idle" | "total",
+    readonly seconds: number,
+  ) {
+    super(`argus timeout [${kind}] after ${seconds}s`);
+    this.name = "ArgusTimeoutError";
   }
 }
 
@@ -115,7 +132,14 @@ export function parseOptionsInput(raw: string): ArgusOption[] {
   return out;
 }
 
-const REQUEST_TIMEOUT_MS = 120_000;
+/**
+ * 답 전체를 기다리는 상한. 도구를 여러 번 부르는 질문(알림 설정 등)은 2분을 넘긴다.
+ * front 의 채팅 스트림 상한(argus_chat_timeout_sec, 기본 660초)보다 짧게 둔다 — front 가 먼저 끊으면
+ * 봇은 이유를 모른 채 끊긴 스트림만 받는다.
+ */
+const TOTAL_TIMEOUT_MS = 600_000;
+/** argus 가 아무것도 보내지 않는 채로 기다리는 시간. 넘으면 죽은 연결로 보고 끊는다. */
+const IDLE_TIMEOUT_MS = 180_000;
 
 export async function askWhatapExpertDirect(
   cfg: ArgusDirectConfig,
@@ -157,12 +181,24 @@ export async function askWhatapExpertDirect(
     `[argus-direct/debug] endpoint=${endpoint} auth=${bearer ? "bearer" : cfg.cookie ? "cookie" : "none"} query="${params.query.slice(0, 200)}" pcode=${params.pcode} conv=${params.conversationId || "-"} url=${params.currentUrl || "-"}`,
   );
 
+  // 시계는 둘이다. 이벤트가 오는 동안은 기다리고(idle 은 받을 때마다 다시 잰다), 전체 상한은 따로 둔다.
+  const totalMs = cfg.timeouts?.totalMs ?? TOTAL_TIMEOUT_MS;
+  const idleMs = cfg.timeouts?.idleMs ?? IDLE_TIMEOUT_MS;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+  let timedOut: ArgusTimeoutError | undefined;
+  const cut = (kind: "idle" | "total", ms: number) => {
+    timedOut ??= new ArgusTimeoutError(kind, Math.round(ms / 1000));
+    ctrl.abort(timedOut);
+  };
+  const totalTimer = setTimeout(() => cut("total", totalMs), totalMs);
+  let idleTimer = setTimeout(() => cut("idle", idleMs), idleMs);
+  const alive = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => cut("idle", idleMs), idleMs);
+  };
 
-  let res: Response;
   try {
-    res = await fetch(`${cfg.url}${endpoint}`, {
+    const res = await fetch(`${cfg.url}${endpoint}`, {
       method: "POST",
       headers: {
         ...authHeaders,
@@ -172,31 +208,31 @@ export async function askWhatapExpertDirect(
       body: JSON.stringify(body),
       signal: ctrl.signal,
     });
+    alive();
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new ArgusHttpError(endpoint, res.status, errText || res.statusText);
+    }
+    if (!res.body) {
+      throw new Error(`argus ${endpoint} returned no body`);
+    }
+    return await consumeSSE(res.body, onProgress, alive);
   } catch (err) {
-    clearTimeout(timer);
+    // 끊은 쪽이 봇이면 전송 계층의 AbortError 대신 왜 끊었는지를 던진다.
+    if (timedOut) throw timedOut;
     throw err;
-  }
-
-  if (!res.ok) {
-    clearTimeout(timer);
-    const errText = await res.text().catch(() => "");
-    throw new ArgusHttpError(endpoint, res.status, errText || res.statusText);
-  }
-  if (!res.body) {
-    clearTimeout(timer);
-    throw new Error(`argus ${endpoint} returned no body`);
-  }
-
-  try {
-    return await consumeSSE(res.body, onProgress);
   } finally {
-    clearTimeout(timer);
+    clearTimeout(totalTimer);
+    clearTimeout(idleTimer);
   }
 }
 
 async function consumeSSE(
   body: ReadableStream<Uint8Array>,
   onProgress: (p: ArgusProgress) => void,
+  /** 조각을 받을 때마다 부른다 — 조용한 시간을 다시 잰다. */
+  onChunk: () => void,
 ): Promise<AskWhatapExpertResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder("utf-8");
@@ -219,6 +255,7 @@ async function consumeSSE(
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
+    onChunk();
     buffer += decoder.decode(value, { stream: true });
 
     let sep: number;

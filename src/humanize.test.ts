@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { humanizeError } from "./humanize.js";
-import { ArgusStreamError } from "./argus-direct.js";
+import { ArgusStreamError, ArgusTimeoutError } from "./argus-direct.js";
 
 test("argus 401 → cookie 갱신 안내", () => {
   const msg = humanizeError(new Error("argus /v1/chat error (401): unauthorized"));
@@ -97,6 +97,24 @@ test("argus OVERLOADED → 모델 제공자를 단정하지 않고 재시도 안
   assert.match(msg, /OVERLOADED/);
   assert.match(msg, /혼잡/);
   assert.match(msg, /잠시 후 다시 질문해 주세요/);
+});
+
+test("argus 답이 전체 상한 안에 끝나지 않음 → 몇 분 기다렸는지와 다시 묻는 법을 안내", () => {
+  const msg = humanizeError(new ArgusTimeoutError("total", 600), { whatapLogin: true });
+  assert.match(msg, /10분 안에 끝나지 않아/);
+  assert.match(msg, /다시 질문해 주세요/);
+  assert.doesNotMatch(msg, /aborted|AbortError|argus 호출 실패/);
+});
+
+test("argus 가 조용해져서 끊음 → 응답이 없었다고 안내하고, 계속되면 운영자에게 알리라고 한다", () => {
+  const msg = humanizeError(new ArgusTimeoutError("idle", 180));
+  assert.match(msg, /3분 동안 응답이 없어/);
+  assert.match(msg, /운영자에게 알려 주세요/);
+  assert.doesNotMatch(msg, /aborted|AbortError|argus 호출 실패/);
+});
+
+test("1분이 안 되는 제한은 초로 적는다", () => {
+  assert.match(humanizeError(new ArgusTimeoutError("idle", 45)), /45초 동안 응답이 없어/);
 });
 
 test("매칭 안 됨 → :warning: fallback + raw msg 보존", () => {
