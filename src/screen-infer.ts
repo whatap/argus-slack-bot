@@ -109,3 +109,38 @@ export function inferCurrentUrl(text: string): InferredScreen | undefined {
     key,
   };
 }
+
+// 화면 낱말이 없어도 글이 프로젝트 번호를 분명히 대면(«3396 프로젝트», «프로젝트 3396», «pcode 3396»,
+// «K8s-GPU(3396)») 그 번호를 이 턴의 프로젝트로 argus 에 넘긴다 — 본문 pcode, 브라우저 패널이 보고 있는
+// 프로젝트를 싣는 자리다. argus 는 턴의 프로젝트를 요청의 pcode 나 이름으로 찾은 프로젝트에서 읽는다.
+// 번호만 댄 글은 프로젝트가 정해지지 않은 턴이 되어, 프로젝트를 받아야 하는 조회(알림 규칙 읽기 등)가
+// 프로젝트 번호 없이 불려 거절됐다.
+// 보수적으로: 번호를 대는 형식에서 찾은 수가 하나이고, 글에 나온 다른 3~6자리 수도 모두 그 수일 때만
+// 넘긴다(비교 질문, 값으로 쓴 수와 섞이지 않게). currentUrl 은 만들지 않는다 — 화면은 추측하지 않는다.
+const NAMED_PCODE_PATTERNS: RegExp[] = [
+  /\bpcode\s*[:=]?\s*(\d{3,6})(?!\d)/gi, // "pcode 3396", "pcode=3396"
+  // "프로젝트 3396", "프로젝트 번호 3396" — "프로젝트 100개", "프로젝트 2026년" 처럼 뒤에 단위가 붙은 수는 아니다.
+  /프로젝트\s*(?:코드|번호)?\s*[:=]?\s*(\d{3,6})(?!\d|\s*(?:개|년|월|일|건|명|대|시|분|초|ms|%))/g,
+  // "3396 프로젝트", "3396번 프로젝트". 연도처럼 읽히는 수(20xx)는 «번»이 붙어야 번호로 본다("2026 프로젝트 계획").
+  /(?<![\d.])(?!20\d{2}\s*프로젝트)(\d{4,6})\s*(?:번\s*)?프로젝트/g,
+  /\bproject\s*(?:code|id)?\s*[:=#]?\s*(\d{3,6})(?!\d)/gi, // "project 3396"
+  /[A-Za-z가-힣][\w.-]*\((\d{3,6})\)/g, // "K8s-GPU(3396)" — 이름(번호)
+];
+const ANY_NUMBER = /(?<![\d.])\d{3,6}(?![\d.])/g;
+
+/** 글이 분명히 댄 프로젝트 번호 하나. 없거나 둘 이상이거나 다른 큰 수가 섞이면 undefined. */
+export function namedPcode(text: string): number | undefined {
+  const named = new Set<number>();
+  for (const pattern of NAMED_PCODE_PATTERNS) {
+    for (const m of text.matchAll(pattern)) {
+      const n = Number(m[1]);
+      if (n > 0 && n < 1000000) named.add(n);
+    }
+  }
+  if (named.size !== 1) return undefined;
+  const [code] = named;
+  for (const m of text.matchAll(ANY_NUMBER)) {
+    if (Number(m[0]) !== code) return undefined;
+  }
+  return code;
+}

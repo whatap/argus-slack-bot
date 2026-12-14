@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { inferCurrentUrl } from "./screen-infer.js";
+import { inferCurrentUrl, namedPcode } from "./screen-infer.js";
 
 test("gpu 트렌드 + pcode 명시 → gpu/trend URL", () => {
   const r = inferCurrentUrl("k8s-gpu (3396 프로젝트) gpu 트렌드 맵 기준 비용 최적화");
@@ -82,4 +82,45 @@ test("pcode 6자리 (예: 100000) 도 매칭", () => {
   const r = inferCurrentUrl("프로젝트 123456 의 gpu 트렌드");
   assert.ok(r);
   assert.equal(r.pcode, 123456);
+});
+
+// namedPcode — 화면 낱말 없이 글이 프로젝트 번호 하나를 분명히 댄 경우만 그 번호.
+
+test("namedPcode: 화면 낱말 없이 번호만 댄 알림 요청도 그 프로젝트", () => {
+  assert.equal(namedPcode("3396 프로젝트에 알림 설정해보고싶어 cpu 알림"), 3396);
+});
+
+test("namedPcode: 번호를 대는 여러 형식", () => {
+  assert.equal(namedPcode("프로젝트 3396 상태"), 3396);
+  assert.equal(namedPcode("프로젝트 번호 3396 알림 규칙 보여줘"), 3396);
+  assert.equal(namedPcode("pcode=3396 노드 CPU 알림"), 3396);
+  assert.equal(namedPcode("3396번 프로젝트 알림"), 3396);
+  assert.equal(namedPcode("show alert rules for project 3396"), 3396);
+  assert.equal(namedPcode("K8s-GPU(3396) 에 Node CPU 95% 이상 Warning 미리보기"), 3396);
+});
+
+test("namedPcode: 같은 번호를 두 번 대도 그 번호", () => {
+  assert.equal(namedPcode("3396 프로젝트 알림, pcode 3396 기준으로"), 3396);
+});
+
+test("namedPcode: 번호를 대지 않은 글은 넘기지 않는다", () => {
+  assert.equal(namedPcode("알림 설정 해줄수있어?"), undefined);
+  assert.equal(namedPcode("내 프로젝트 리스트 보여줘"), undefined);
+  assert.equal(namedPcode("CPU 90% 넘는 노드 알려줘"), undefined);
+  assert.equal(namedPcode("프로젝트 21개 중 쿠버네티스는 몇 개야?"), undefined);
+  assert.equal(namedPcode("프로젝트 100개 넘으면 어떻게 돼?"), undefined);
+  assert.equal(namedPcode("프로젝트 2026년 계획 알려줘"), undefined);
+  // 연도처럼 읽히는 수가 «프로젝트» 앞에 그냥 놓인 글은 번호로 보지 않는다. «번»을 붙이면 번호다.
+  assert.equal(namedPcode("2026 프로젝트 계획 알려줘"), undefined);
+  assert.equal(namedPcode("2026번 프로젝트 알림"), 2026);
+});
+
+test("namedPcode: 서로 다른 번호가 둘이면 넘기지 않는다 (비교 질문을 한 프로젝트로 묶지 않는다)", () => {
+  assert.equal(namedPcode("프로젝트 3396 과 프로젝트 1845 알림 비교"), undefined);
+  assert.equal(namedPcode("3396 프로젝트랑 1845 비교해줘"), undefined);
+});
+
+test("namedPcode: 다른 큰 수가 섞이면 넘기지 않는다 (번호인지 값인지 가리지 않는다)", () => {
+  assert.equal(namedPcode("프로젝트 3396 응답 1000ms 넘는 트랜잭션"), undefined);
+  assert.equal(namedPcode("3396 프로젝트 2026년 12월 알림 이력"), undefined);
 });
