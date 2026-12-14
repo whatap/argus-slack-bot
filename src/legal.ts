@@ -4,7 +4,7 @@
 // 시 필수. landing.ts 와 같은 흰 바탕·파랑 링크 색을 쓴다.
 // 시연/PoC 단계의 합리적 minimum draft — 정식 출시 전 법무 검토 권장.
 
-const LAST_UPDATED = "2026-12-07";
+const LAST_UPDATED = "2026-12-14";
 const SUPPORT_EMAIL = "support@whatap.io";
 
 function legalShell(title: string, body: string): string {
@@ -13,7 +13,7 @@ function legalShell(title: string, body: string): string {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${title} — WhaTap Argus</title>
+  <title>${title} — WhaTap AI</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
@@ -81,7 +81,7 @@ export function supportPageHtml(): string {
 export function privacyPageHtml(): string {
   const body = `
     <p><strong>운영 공개 전 검토 초안:</strong> 아래는 와탭 OAuth 모드의 처리 방식입니다. 개인정보 보호 검토를 마친 뒤 공개해야 합니다.</p>
-    <p><strong>WhaTap Argus Slack App</strong> ("서비스") 는 WhaTap Labs Inc. 가 제공하는 Slack 봇 통합입니다. 본 정책은 사용자가 본 서비스를 사용할 때 수집·처리되는 데이터를 설명합니다.</p>
+    <p><strong>WhaTap AI Slack App</strong> ("서비스") 는 WhaTap Labs Inc. 가 제공하는 Slack 봇 통합입니다. 본 정책은 사용자가 본 서비스를 사용할 때 수집·처리되는 데이터를 설명합니다.</p>
 
     <h2>1. 수집 데이터</h2>
     <ul>
@@ -96,11 +96,11 @@ export function privacyPageHtml(): string {
       <li>사용자 메시지를 WhaTap 모니터링 백엔드 및 LLM 제공자에 전달하여 응답 생성</li>
       <li>동일 스레드 내 멀티턴 대화 컨텍스트 유지</li>
       <li>사용자 권한 내 프로젝트·지표 조회와 질문에 대한 설명 제공</li>
-      <li>응답 품질 점검과 개선 — Argus 서버가 질문과 답변의 처리 기록을 보관해 답변 품질을 점검합니다(보관 기간은 4절 참고).</li>
+      <li>응답 품질 점검과 개선 — WhaTap AI 서버가 질문과 답변의 처리 기록을 보관해 답변 품질을 점검합니다(보관 기간은 4절 참고).</li>
     </ul>
 
     <h2>3. 처리 위탁과 국외 이전</h2>
-    <p>서비스는 응답을 만들기 위해 개인정보 처리 업무를 아래와 같이 위탁합니다. 질문·대화 문맥·조회 결과는 Argus 를 거쳐 LLM 제공자(Anthropic 또는 OpenAI)에 전달되며, 이 과정에서 국외로 이전됩니다.</p>
+    <p>서비스는 응답을 만들기 위해 개인정보 처리 업무를 아래와 같이 위탁합니다. 질문·대화 문맥·조회 결과는 WhaTap AI 서버를 거쳐 LLM 제공자(Anthropic 또는 OpenAI)에 전달되며, 이 과정에서 국외로 이전됩니다.</p>
     <h3>국외 이전 — LLM 제공자</h3>
     <ul>
       <li><strong>이전받는 자와 연락처</strong> — Anthropic PBC (<a href="mailto:privacy@anthropic.com">privacy@anthropic.com</a>) 또는 OpenAI OpCo, LLC (<a href="mailto:dsar@openai.com">dsar@openai.com</a>)</li>
@@ -127,9 +127,9 @@ export function privacyPageHtml(): string {
       <li>WhaTap OAuth 연결 — <code>logout</code>, 무효 refresh token 확인 또는 앱 삭제·봇 토큰 회수 이벤트 처리 시 로컬 연결 삭제</li>
       <li>봇의 스레드 대화 기록 — 봇은 30분간 활동이 없는 대화 기록을 다음 조회 때 삭제합니다. 앱을 제거한 경우 봇의 기록은 삭제되지만, Slack에 게시된 대화 기록은 고객 워크스페이스 정책에 따라 남을 수 있습니다.</li>
       <li>Slack 설치 토큰 — 앱 삭제 또는 해당 봇 토큰 회수 이벤트 처리 시 삭제</li>
-      <li>Argus 서버의 대화 기록 — 대화 내용은 마지막 활동 뒤 3일 보관합니다. 응답 품질 점검에 쓰는 처리 기록(질문, 답변, 조회 결과, 사용자 식별자)은 365일 보관한 뒤 자동으로 삭제합니다. 이메일로 삭제를 요청하면 기간 전이라도 수동으로 삭제합니다.</li>
+      <li>WhaTap AI 서버의 대화 기록 — 대화 내용은 마지막 활동 뒤 3일 보관합니다. 응답 품질 점검에 쓰는 처리 기록(질문, 답변, 조회 결과, 사용자 식별자)은 365일 보관한 뒤 자동으로 삭제합니다. 이메일로 삭제를 요청하면 기간 전이라도 수동으로 삭제합니다.</li>
       <li>LLM 제공자 — Anthropic API 는 입력·출력을 받거나 생성한 때부터 30일 안에 자동 삭제합니다(<a href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data">Anthropic 보관 정책</a>). OpenAI API 는 남용 감시 기록을 최대 30일 보관합니다(<a href="https://developers.openai.com/api/docs/guides/your-data">OpenAI 보관 정책</a>). 두 회사 모두 법적 의무나 악용 대응에 필요하면 더 오래 보관할 수 있습니다.</li>
-      <li>봇 로컬 삭제는 Argus 서버·LLM 제공자의 대화/로그 보관 데이터 삭제를 의미하지 않습니다.</li>
+      <li>봇 로컬 삭제는 WhaTap AI 서버·LLM 제공자의 대화/로그 보관 데이터 삭제를 의미하지 않습니다.</li>
       <li>백업 — 봇의 Slack 설치 정보와 WhaTap OAuth 연결 정보만 하루 한 번 백업하며, 대화 기록은 백업하지 않습니다. 봇 서버에는 최근 7개(약 7일)를 두고, 별도 백업 저장소(AWS S3)에는 올라간 날부터 30일 보관한 뒤 자동으로 삭제합니다.</li>
       <li>연결 해제·앱 삭제 — 봇 서버 DB 의 해당 정보는 바로 삭제합니다. 다만 이미 만든 백업에는 최대 30일 남았다가 자동으로 삭제됩니다.</li>
       <li>파기 방법 — 서버 DB 의 기록은 삭제 사유가 생기면 바로 지우고, 백업 파일은 보관 기간이 지나면 자동으로 지웁니다.</li>
@@ -163,7 +163,7 @@ export function privacyPageHtml(): string {
 
 export function termsPageHtml(): string {
   const body = `
-    <p><strong>WhaTap Argus Slack App</strong> ("서비스") 의 이용약관입니다. 본 서비스를 사용함으로써 사용자는 본 약관에 동의한 것으로 간주됩니다.</p>
+    <p><strong>WhaTap AI Slack App</strong> ("서비스") 의 이용약관입니다. 본 서비스를 사용함으로써 사용자는 본 약관에 동의한 것으로 간주됩니다.</p>
 
     <h2>1. 서비스 정의</h2>
     <p>본 서비스는 사용자가 Slack 환경에서 WhaTap 모니터링 데이터를 자연어로 질의하고, 알림 분석·룰 등록 등 관찰성 작업을 수행할 수 있도록 하는 AI 어시스턴트 봇입니다. 서비스는 "있는 그대로 (as-is)" 제공되며 best-effort 가용성을 목표로 합니다.</p>

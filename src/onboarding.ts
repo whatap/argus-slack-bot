@@ -8,7 +8,7 @@ export const ACCOUNT_SETUP_GUIDANCE =
 export function whatapLoginHelp(commandPrefix: string): string {
   const slash = SLACK_COMMAND_KINDS.map((kind) => `\`${slashCommandName(commandPrefix, kind)}\``).join(" ");
   return [
-    "*argus 봇 사용법*",
+    "*WhaTap AI 사용법*",
     "",
     "*와탭 계정 연결:*",
     "• `login` 와탭 계정으로 로그인해 봇과 연결해요. 링크는 나에게만 보여요.",
@@ -19,7 +19,7 @@ export function whatapLoginHelp(commandPrefix: string): string {
     ACCOUNT_SETUP_GUIDANCE,
     "",
     "*질문:*",
-    "• DM 으로 묻거나 채널에서 `@argus <질문>`",
+    "• DM 으로 묻거나 채널에서 `@WhaTap AI <질문>`",
     "• 답은 내 와탭 계정 권한으로 조회한 데이터예요. 채널에서 물으면 채널의 모든 사람이 답을 봐요.",
   ].join("\n");
 }

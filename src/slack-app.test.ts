@@ -178,9 +178,9 @@ test("public HTTP configuration fails closed on partial OAuth, missing encryptio
   assert.equal(settings.listenHost, "127.0.0.1");
 });
 
-test("slash command prefix defaults to argus and rejects names Slack would not accept", () => {
-  assert.equal(loadSlackSettings(HTTP_ENV).commandPrefix, "argus");
-  assert.equal(loadSlackSettings({ ...HTTP_ENV, SLACK_COMMAND_PREFIX: "" }).commandPrefix, "argus");
+test("slash command prefix defaults to whatap and rejects names Slack would not accept", () => {
+  assert.equal(loadSlackSettings(HTTP_ENV).commandPrefix, "whatap");
+  assert.equal(loadSlackSettings({ ...HTTP_ENV, SLACK_COMMAND_PREFIX: "" }).commandPrefix, "whatap");
   assert.equal(loadSlackSettings({ ...HTTP_ENV, SLACK_COMMAND_PREFIX: "argusdev" }).commandPrefix, "argusdev");
   // Slack command names are lowercase without spaces, at most 32 characters including the slash.
   assert.equal(loadSlackSettings({ ...HTTP_ENV, SLACK_COMMAND_PREFIX: "a".repeat(24) }).commandPrefix.length, 24);

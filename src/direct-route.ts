@@ -106,7 +106,7 @@ export async function runDirectToArgus(
   // tool_use/tool_result 블록 없음 — 외곽 우회).
   const newMessages: MessageParam[] = [
     { role: "user", content: userText },
-    { role: "assistant", content: r.text || "(argus 응답 없음)" },
+    { role: "assistant", content: r.text || "(WhaTap AI 응답 없음)" },
   ];
   const toolCallLog = steps.map((s) => ({
     name: s.name,

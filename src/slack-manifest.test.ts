@@ -22,7 +22,7 @@ test("HTTP manifest matches runtime least scopes and enables only implemented bo
   assert.ok(SLACK_BOT_SCOPES.includes("commands"));
   assert.deepEqual(
     manifest.features.slash_commands.map((entry: { command: string }) => entry.command),
-    SLACK_COMMAND_KINDS.map((kind) => slashCommandName("argus", kind)),
+    SLACK_COMMAND_KINDS.map((kind) => slashCommandName("whatap", kind)),
   );
   for (const entry of manifest.features.slash_commands) {
     assert.equal(entry.url, manifest.settings.event_subscriptions.request_url);

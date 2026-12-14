@@ -103,14 +103,14 @@ test("argus 답이 전체 상한 안에 끝나지 않음 → 몇 분 기다렸�
   const msg = humanizeError(new ArgusTimeoutError("total", 600), { whatapLogin: true });
   assert.match(msg, /10분 안에 끝나지 않아/);
   assert.match(msg, /다시 질문해 주세요/);
-  assert.doesNotMatch(msg, /aborted|AbortError|argus 호출 실패/);
+  assert.doesNotMatch(msg, /aborted|AbortError|WhaTap AI 호출 실패/);
 });
 
 test("argus 가 조용해져서 끊음 → 응답이 없었다고 안내하고, 계속되면 운영자에게 알리라고 한다", () => {
   const msg = humanizeError(new ArgusTimeoutError("idle", 180));
   assert.match(msg, /3분 동안 응답이 없어/);
   assert.match(msg, /운영자에게 알려 주세요/);
-  assert.doesNotMatch(msg, /aborted|AbortError|argus 호출 실패/);
+  assert.doesNotMatch(msg, /aborted|AbortError|WhaTap AI 호출 실패/);
 });
 
 test("1분이 안 되는 제한은 초로 적는다", () => {
@@ -139,6 +139,6 @@ test("순서 우선순위: HTTP status 가 다른 패턴보다 우선", () => {
   const msg = humanizeError(
     new Error("argus /v1/chat error (401): fetch failed somewhere"),
   );
-  assert.match(msg, /argus 인증 실패/);
+  assert.match(msg, /WhaTap AI 인증 실패/);
   assert.doesNotMatch(msg, /도달 불가/);
 });

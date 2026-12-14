@@ -46,9 +46,9 @@ export function landingPageHtml(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <meta name="theme-color" content="#ffffff" />
-  <title>argus — Slack에서 와탭 알림 확인부터 조치까지</title>
+  <title>WhaTap AI — Slack에서 와탭 알림 확인부터 조치까지</title>
   <meta name="description" content="Slack에서 와탭 알림을 확인하고, 알림 규칙을 만들고, 조치까지 이어 갑니다. 모든 조회와 변경은 내 와탭 권한 안에서 이뤄집니다." />
-  <meta property="og:title" content="argus — Slack에서 와탭 알림 확인부터 조치까지" />
+  <meta property="og:title" content="WhaTap AI — Slack에서 와탭 알림 확인부터 조치까지" />
   <meta property="og:description" content="Slack에서 와탭 알림을 확인하고, 알림 규칙을 만들고, 조치까지 이어 갑니다. 모든 조회와 변경은 내 와탭 권한 안에서 이뤄집니다." />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -390,10 +390,10 @@ export function landingPageHtml(): string {
 
   <header class="site-header">
     <div class="container">
-      <a class="brand" href="/" aria-label="argus 홈">
+      <a class="brand" href="/" aria-label="WhaTap AI 홈">
         ${spark("spark-brand")}
-        <span class="brand-mark">argus</span>
-        <span class="brand-by">by WhaTap</span>
+        <span class="brand-mark">WhaTap AI</span>
+        <span class="brand-by">for Slack</span>
       </a>
       <nav class="nav" aria-label="페이지 안내">
         <a href="#features">핵심 기능</a>
@@ -411,7 +411,7 @@ export function landingPageHtml(): string {
         <div>
           <p class="badge">${spark("spark-badge")}WhaTap AI · Slack 앱</p>
           <h1>와탭 알림,<br /><span class="grad">확인부터 조치까지</span></h1>
-          <p class="lede">알림이 오면 Argus가 원인을 분석하고, 알림 규칙을 만들거나 고치고, 조치안까지 제안합니다. 바꾸는 작업은 미리보기를 보고 내가 버튼을 눌러야 실행됩니다.</p>
+          <p class="lede">알림이 오면 WhaTap AI가 원인을 분석하고, 알림 규칙을 만들거나 고치고, 조치안까지 제안합니다. 바꾸는 작업은 미리보기를 보고 내가 버튼을 눌러야 실행됩니다.</p>
           <div class="cta-row">
             ${addToSlackButton()}
             <a class="link-arrow" href="#features">핵심 기능 보기<span aria-hidden="true">→</span></a>
@@ -438,13 +438,13 @@ export function landingPageHtml(): string {
                 <div class="avatar avatar-user" aria-hidden="true">민</div>
                 <div>
                   <div class="msg-head"><b>김민준</b><span class="msg-time">오후 2:04</span></div>
-                  <div class="msg-text"><span class="mention">@argus</span> 이 알림 원인 분석하고 조치 방법 알려줘</div>
+                  <div class="msg-text"><span class="mention">@WhaTap AI</span> 이 알림 원인 분석하고 조치 방법 알려줘</div>
                 </div>
               </div>
               <div class="msg">
                 <div class="avatar avatar-bot" aria-hidden="true">${spark("spark-avatar", "#ffffff")}</div>
                 <div>
-                  <div class="msg-head"><b>argus</b><span class="app-tag">앱</span><span class="msg-time">오후 2:04</span></div>
+                  <div class="msg-head"><b>WhaTap AI</b><span class="app-tag">앱</span><span class="msg-time">오후 2:04</span></div>
                   <div class="msg-text">
                     <div class="trace">
                       <div class="trace-head">${spark("spark-trace")}분석 과정</div>
@@ -492,7 +492,7 @@ export function landingPageHtml(): string {
             <p>최근 알림을 요약하고, 알림 하나를 골라 원인을 분석합니다. 알림 이력과 관련 지표를 함께 봅니다.</p>
             <p class="f-note">내가 볼 수 있는 프로젝트의 알림만 조회합니다.</p>
             <div class="f-demo">
-              <p class="f-q"><span class="mention">@argus</span> 최근 24시간 알림 현황 알려줘</p>
+              <p class="f-q"><span class="mention">@WhaTap AI</span> 최근 24시간 알림 현황 알려줘</p>
               <ul>
                 <li>Critical 2건 · Warning 5건</li>
                 <li>가장 잦은 알림: 디스크 사용률 (3건)</li>
@@ -506,7 +506,7 @@ export function landingPageHtml(): string {
             <p>말로 요청하면 알림 규칙을 만들고, 고치고, 지웁니다. 대상·조건·등급을 미리보기로 보여 주고 [적용]을 눌러야 반영합니다.</p>
             <p class="f-note">그 프로젝트의 경고 알림 설정 권한이 있어야 합니다.</p>
             <div class="f-demo">
-              <p class="f-q"><span class="mention">@argus</span> CPU 90% 넘으면 알려줘</p>
+              <p class="f-q"><span class="mention">@WhaTap AI</span> CPU 90% 넘으면 알려줘</p>
               <ul>
                 <li>조건: CPU 사용률 &gt; 90%</li>
                 <li>등급: Warning · 켜짐</li>
@@ -543,7 +543,7 @@ export function landingPageHtml(): string {
     <section class="section" id="how">
       <div class="container">
         <p class="eyebrow">${spark("spark-eyebrow")}작동 방식</p>
-        <h2>질문부터 답까지, Argus가 하는 일</h2>
+        <h2>질문부터 답까지, WhaTap AI가 하는 일</h2>
         <p class="section-lede">질문을 받으면 필요한 데이터를 골라 조회하고, 결과를 해석해 답합니다. 모든 조회와 변경은 질문한 사람의 와탭 권한 안에서 이뤄집니다.</p>
         <ol class="pipeline">
           <li>
@@ -614,7 +614,7 @@ export function landingPageHtml(): string {
               <span class="t-num">3</span>
               <div>
                 <h3>질문하기</h3>
-                <p>DM으로 묻거나 채널에서 <span class="nw"><code>@argus</code>를</span> 멘션하세요. 알림 규칙 변경과 조치는 미리보기 아래 버튼을 눌러 실행합니다.</p>
+                <p>DM으로 묻거나 채널에서 <span class="nw"><code>@WhaTap AI</code>를</span> 멘션하세요. 알림 규칙 변경과 조치는 미리보기 아래 버튼을 눌러 실행합니다.</p>
               </div>
             </li>
           </ol>
@@ -639,7 +639,7 @@ export function landingPageHtml(): string {
         <div>
           <p class="eyebrow">${spark("spark-eyebrow")}보안과 개인정보</p>
           <h2>권한과 데이터</h2>
-          <p class="section-lede">Argus는 질문한 사람의 와탭 권한 안에서만 조회하고 변경합니다. 자세한 처리 방식은 개인정보 처리방침에 적었습니다.</p>
+          <p class="section-lede">WhaTap AI는 질문한 사람의 와탭 권한 안에서만 조회하고 변경합니다. 자세한 처리 방식은 개인정보 처리방침에 적었습니다.</p>
           <div class="split-links">
             <a href="/privacy">개인정보 처리방침</a>
             <a href="/terms">이용약관</a>
@@ -660,7 +660,7 @@ export function landingPageHtml(): string {
       <div class="container">
         <div class="closing-panel">
           <div>
-            <h2>팀 워크스페이스에 argus를 추가하세요</h2>
+            <h2>팀 워크스페이스에 WhaTap AI를 추가하세요</h2>
             <p>설치한 뒤 각자 <span class="nw"><code>login</code>으로</span> 와탭 계정을 연결하면 알림 확인부터 조치까지 Slack에서 이어 갈 수 있습니다.</p>
           </div>
           ${addToSlackButton()}
