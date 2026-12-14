@@ -37,7 +37,7 @@ import {
 } from "./event-rule-chips.js";
 import { AlertThreads, alertSource, alertTimeZone, incidentPrompt, isAlertEnvelope, readAlert } from "./webhook-alerts.js";
 import { humanizeError } from "./humanize.js";
-import { inferCurrentUrl } from "./screen-infer.js";
+import { inferCurrentUrl, namedPcode } from "./screen-infer.js";
 import { SqliteInstallationStore } from "./installations.js";
 import { landingPageHtml } from "./landing.js";
 import { privacyPageHtml, termsPageHtml, supportPageHtml } from "./legal.js";
@@ -719,10 +719,16 @@ async function main() {
         // analysis_guides / data_registry inject. whatap-front 패널과 같은 효과.
         // (와탭 로그인 모드에서도 같은 본문이 front 의 /argus/v1/chat 으로 간다.)
         const inferred = params.pcode === undefined ? inferCurrentUrl(text) : undefined;
+        // 화면 낱말이 없어도 글이 프로젝트 번호 하나를 분명히 댔으면 그 번호를 턴의 프로젝트로 넘긴다
+        // (screen-infer.ts 의 namedPcode). 번호만 댄 알림 요청이 프로젝트 없이 불려 거절되던 것.
+        const named = params.pcode === undefined && !inferred ? namedPcode(text) : undefined;
         if (inferred) {
           console.log(
             `[argus-slack-bot] screen inferred: ${inferred.currentUrl}`,
           );
+        }
+        if (named !== undefined) {
+          console.log(`[argus-slack-bot] project named in text: pcode=${named}`);
         }
         let conversationId = state.argusConversationId;
         const askArgus = (cfg: ArgusDirectConfig) =>
@@ -738,7 +744,7 @@ async function main() {
               },
             },
             text,
-            params.pcode ?? inferred?.pcode,
+            params.pcode ?? inferred?.pcode ?? named,
             inferred?.currentUrl,
           );
         // 와탭 로그인 모드: argus 가 401 이면 토큰을 한 번 갱신해 다시 묻는다.
