@@ -28,6 +28,14 @@ export function toSlackMrkdwn(md: string): string {
   out = out.replace(/<\s*code\s*>([^<]+)<\s*\/\s*code\s*>/gi, "`$1`");
   out = out.replace(/<\s*br\s*\/?\s*>/gi, "\n");
 
+  // 0.5) Markdown 이스케이프(\* \_ \~) → 글자 그대로. Slack mrkdwn 은 이스케이프가 없어
+  //      역슬래시가 화면에 남는다. 답이 굵게 표시의 별표 일부를 \** 처럼 이스케이프해 오는
+  //      경우가 있어, 역슬래시를 지우면 아래 3) 에서 굵게로 바뀐다. 코드 안은 건드리지 않는다.
+  out = out
+    .split(/(```[\s\S]*?```|`[^`\n]*`)/)
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(/\\([*_~])/g, "$1")))
+    .join("");
+
   // 1) 표 → 코드블록.
   //    | a | b | c |
   //    |---|---|---|

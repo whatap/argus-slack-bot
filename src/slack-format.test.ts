@@ -63,6 +63,18 @@ test("복합 — 헤딩 + bold + link 한 번에", () => {
   assert.match(out, /<https:\/\/x\.com\|링크>/);
 });
 
+test("역슬래시로 이스케이프한 별표·밑줄은 역슬래시 없이 바꾼다 (Slack 은 이스케이프를 모른다)", () => {
+  // 실제 답에서 본 모양: 굵게 표시의 별표 일부가 \ 로 이스케이프돼 왔다.
+  assert.equal(toSlackMrkdwn("\\**Node CPU** 규칙을 켜는 미리보기"), "*Node CPU* 규칙을 켜는 미리보기");
+  assert.equal(toSlackMrkdwn("**📊 현재 상태\\**\n- \\**규칙 개수\\** — 5개"), "*📊 현재 상태*\n- *규칙 개수* — 5개");
+  assert.equal(toSlackMrkdwn("cpu\\_usage 와 \\~ 표시"), "cpu_usage 와 ~ 표시");
+});
+
+test("코드 안의 역슬래시는 그대로 둔다", () => {
+  assert.equal(toSlackMrkdwn("경로는 `C:\\*.log` 입니다"), "경로는 `C:\\*.log` 입니다");
+  assert.equal(toSlackMrkdwn("```\ngrep 'a\\*b'\n```"), "```\ngrep 'a\\*b'\n```");
+});
+
 test("splitForSlack — 짧은 텍스트는 단일 chunk", () => {
   assert.deepEqual(splitForSlack("hello world"), ["hello world"]);
 });
