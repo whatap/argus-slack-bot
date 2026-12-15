@@ -214,7 +214,7 @@ test("로그인 사용자의 질문에도 추론한 화면(currentUrl)을 싣는
 // ── render_options: argus 가 선택지를 tool_use 블록으로 보낸다 ──────────────
 // 실제 askWhatapExpertDirect 를 돌리고 전송(fetch)만 바꾼다. argus 의 SSE 모양은
 // internal/platform/wire/sse.go (ToolUseBlockStart · ToolInputJsonDelta · ToolBlockStop).
-async function askWithStream(events: Array<[string, unknown]>) {
+async function askWithStream(events: Array<[string, unknown]>, engine?: "go") {
   const body = events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
   const realFetch = globalThis.fetch;
   const realLog = console.log;
@@ -222,7 +222,7 @@ async function askWithStream(events: Array<[string, unknown]>) {
   console.log = () => {};
   try {
     return await askWhatapExpertDirect(
-      { url: "https://argus.invalid", apiToken: "", accessToken: "synthetic-access" },
+      { url: "https://argus.invalid", apiToken: "", accessToken: "synthetic-access", engine },
       { query: "알림 삭제해줘" },
       () => {},
     );
@@ -236,6 +236,55 @@ const optionsBlock = (index: number, ...partials: string[]): Array<[string, unkn
   ...partials.map((partial_json): [string, unknown] => ["content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json } }]),
   ["content_block_stop", { type: "content_block_stop", index }],
 ];
+test("CPU 시험만 Go 엔진을 요청하고, 끝까지 받은 단일 생성 입력만 돌려준다", async () => {
+  const sent = await captureRequest({ url: "https://front.invalid/argus", apiToken: "", accessToken: "synthetic-access", engine: "go" }, { query: "알림 만들어줘" });
+  assert.equal(sent.body.engine, "go");
+  const blocks = optionsBlock(0, '{"pcodes":', '[1234]}');
+  (blocks[0][1] as any).content_block.name = "whatap_bulk_create_event_rule";
+  assert.deepEqual((await askWithStream(blocks, "go")).ruleInput, { pcodes: [1234] });
+  assert.equal((await askWithStream(blocks)).ruleInput, undefined);
+  assert.equal((await askWithStream([...blocks, ...blocks], "go")).ruleInput, undefined);
+  assert.equal((await askWithStream(blocks.slice(0, -1), "go")).ruleInput, undefined);
+});
+
+test("CPU 시험: 생성 도구의 시작 입력과 조각 입력이 충돌하면 거절한다", async () => {
+  const blocks = optionsBlock(1, '{"pcodes":[1234]}');
+  Object.assign((blocks[0][1] as any).content_block, { name: "whatap_bulk_create_event_rule", input: { pcodes: [999] } });
+  assert.equal((await askWithStream(blocks, "go")).ruleInput, undefined);
+});
+
+test("CPU 시험: 같은 인덱스에서 도구 입력이 겹치면 거절한다", async () => {
+  const blocks = optionsBlock(1, '{"pcodes":[1234]}');
+  (blocks[0][1] as any).content_block.name = "whatap_bulk_create_event_rule";
+  const read = optionsBlock(1)[0];
+  for (const starts of [[blocks[0], read], [read, blocks[0]]]) {
+    assert.equal((await askWithStream([...starts, ...blocks.slice(1)], "go")).ruleInput, undefined);
+  }
+});
+
+test("CPU 시험: 같은 제목의 변경 도구가 섞이면 순서와 무관하게 생성 입력을 버리고 조회는 허용한다", async () => {
+  const title = "Slack CPU 95% 시험";
+  const input = { pcodes: [1234], rule: { title, category: "server_base", enabled: false,
+    selectString: "oname == 'slack-alert-test-none'", receiver: [], conditions: [{ level: "Warning", rule: "cpu >= 95" }] } };
+  const tool = (name: string, index: number) => {
+    const blocks = optionsBlock(index, JSON.stringify(input));
+    (blocks[0][1] as any).content_block.name = name;
+    return blocks;
+  };
+  const create = tool("whatap_bulk_create_event_rule", 1);
+  const stop: [string, unknown] = ["message_stop", { actions: ["applyEventRules", "cancelEventRules"].map(type => ({
+    type, label: type, payload: { confirmToken: "synthetic", targetLabel: title, action: "create", pcodeCount: 1 },
+  })) }];
+  const read = tool("whatap_query_data", 0);
+  assert.deepEqual((await askWithStream([...read, ...create, stop], "go")).ruleInput, input);
+  for (const name of ["create_flex_event", "update_event_rule", "delete_event_rule", "update_flex_event", "delete_flex_event"]) {
+    const other = tool(`whatap_bulk_${name}`, 2);
+    for (const both of [[...create, ...other], [...other, ...create]]) {
+      assert.equal((await askWithStream([...both, stop], "go")).ruleInput, undefined, name);
+    }
+  }
+});
+
 const textDelta = (index: number, text: string): [string, unknown] =>
   ["content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text } }];
 

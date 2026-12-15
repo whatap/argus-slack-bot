@@ -23,6 +23,8 @@ export interface ArgusDirectConfig {
   /** 와탭 로그인 access token. 있으면 front 의 /argus/v1/chat 에 Authorization: Bearer 로만 보낸다
    *  (cookie·X-Argus-Token 을 함께 싣지 않는다). */
   accessToken?: string;
+  /** 시험 규칙을 준비할 때만 생성 도구를 선택하는 엔진을 지정한다. */
+  engine?: "go";
   /** 기다리는 시간. 없으면 TOTAL_TIMEOUT_MS · IDLE_TIMEOUT_MS. 테스트가 짧게 줄이려고 쓴다. */
   timeouts?: { totalMs?: number; idleMs?: number };
 }
@@ -78,6 +80,7 @@ export interface ArgusProgress {
 
 export interface AskWhatapExpertResult {
   text: string;
+  ruleInput?: unknown;
   conversationId?: string;
   recommendedQuestions?: string[];
   /**
@@ -164,6 +167,7 @@ export async function askWhatapExpertDirect(
   const bearer = cfg.accessToken;
   const endpoint = "/v1/chat";
   const body: Record<string, unknown> = { message: params.query };
+  if (cfg.engine) body.engine = cfg.engine;
   if (typeof params.pcode === "number") body.pcode = params.pcode;
   if (params.conversationId) body.conversationId = params.conversationId;
   const context: Record<string, unknown> = { client: "slack" };
@@ -217,7 +221,7 @@ export async function askWhatapExpertDirect(
     if (!res.body) {
       throw new Error(`argus ${endpoint} returned no body`);
     }
-    return await consumeSSE(res.body, onProgress, alive);
+    return await consumeSSE(res.body, onProgress, alive, cfg.engine === "go");
   } catch (err) {
     // 끊은 쪽이 봇이면 전송 계층의 AbortError 대신 왜 끊었는지를 던진다.
     if (timedOut) throw timedOut;
@@ -233,6 +237,7 @@ async function consumeSSE(
   onProgress: (p: ArgusProgress) => void,
   /** 조각을 받을 때마다 부른다 — 조용한 시간을 다시 잰다. */
   onChunk: () => void,
+  collectRule: boolean,
 ): Promise<AskWhatapExpertResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder("utf-8");
@@ -242,6 +247,10 @@ async function consumeSSE(
   let recommendedQuestions: string[] | undefined;
   const actions: Array<{ type: string; label: string; payload: Record<string, unknown> }> = [];
   // render_options 의 선택지는 tool_use 블록의 input JSON 으로 온다. 조각나 올 수 있어 블록 index 로 모은다.
+  // 서버의 적용 토큰에는 규칙 본문이 없다. 생성 도구의 입력을 온전히 한 번 받은 경우에만 대조한다.
+  let rule: { index: number; raw: string; done: boolean } | undefined;
+  const openTools = collectRule ? new Set<number>() : undefined;
+  let invalidRule = false;
   const optionInputs = new Map<number, { raw: string; beforeText: boolean }>();
   const options: ArgusOption[] = [];
   let optionsBeforeText = false;
@@ -276,6 +285,14 @@ async function consumeSSE(
       if (evt.event === "content_block_start") {
         const cb = evt.data?.content_block;
         if (cb?.type === "tool_use" && typeof cb.name === "string") {
+          if (openTools?.has(evt.data.index)) invalidRule = true;
+          openTools?.add(evt.data.index);
+          // chip에는 도구 ID가 없어 다른 변경 도구의 토큰과 구분할 수 없다.
+          if (collectRule && /^whatap_bulk_(?:create|update|delete)_/.test(cb.name)) {
+            if (cb.name !== "whatap_bulk_create_event_rule" || rule || !Number.isInteger(evt.data.index) ||
+                (cb.input !== undefined && JSON.stringify(cb.input) !== "{}")) invalidRule = true;
+            else rule = { index: evt.data.index, raw: "", done: false };
+          }
           onProgress({ subTool: cb.name });
           if (cb.name === "render_options" && typeof evt.data?.index === "number") {
             optionInputs.set(evt.data.index, { raw: "", beforeText: text.trim() === "" });
@@ -288,9 +305,15 @@ async function consumeSSE(
           onProgress({ text });
         } else if (d?.type === "input_json_delta" && typeof d.partial_json === "string") {
           const input = optionInputs.get(evt.data?.index);
+          if (rule && !rule.done && rule.index === evt.data.index) {
+            if (rule.raw.length + d.partial_json.length > 8192) invalidRule = true;
+            else rule.raw += d.partial_json;
+          }
           if (input) input.raw += d.partial_json;
         }
       } else if (evt.event === "content_block_stop") {
+        openTools?.delete(evt.data?.index);
+        if (rule && rule.index === evt.data?.index) rule.done = true;
         const input = optionInputs.get(evt.data?.index);
         if (input) {
           optionInputs.delete(evt.data.index);
@@ -330,7 +353,12 @@ async function consumeSSE(
   // 블록을 닫는 이벤트 없이 스트림이 끝나도 받은 선택지는 쓴다.
   for (const input of optionInputs.values()) takeOptions(input);
 
+  let ruleInput: unknown;
+  if (rule?.done && !invalidRule) {
+    try { ruleInput = JSON.parse(rule.raw); } catch { /* 불완전한 입력은 적용 불가 */ }
+  }
   return {
+    ...(ruleInput ? { ruleInput } : {}),
     text: sanitizeSlackText(text.trim()),
     ...(conversationId ? { conversationId } : {}),
     ...(recommendedQuestions ? { recommendedQuestions } : {}),

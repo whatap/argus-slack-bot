@@ -120,6 +120,7 @@ export async function runDirectToArgus(
     newMessages,
     hops: -1, // direct route 마커 — 로그에서 `hops=-1` 로 식별
     toolCallLog,
+    ...(r.ruleInput ? { ruleInput: r.ruleInput } : {}),
     chipActions,
     ...(r.conversationId
       ? { argusConversationId: r.conversationId }
