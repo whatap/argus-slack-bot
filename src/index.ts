@@ -24,6 +24,7 @@ import http from "node:http";
 import { ArgusStreamError, describeArgusSubTool, type ArgusDirectConfig } from "./argus-direct.js";
 import { runClaudeWithMcp, type ToolCallEntry } from "./claude-loop.js";
 import { ThreadHistory, dmMainThreadKey, isDmMainThreadKey } from "./conversation.js";
+import { CpuTrials, parseCpuTrial } from "./cpu-alert.js";
 import { runDirectToArgus, type DirectRouteSnap } from "./direct-route.js";
 import { authorizationKind, createBotDmGuard, type ConversationsInfoClient } from "./dm-guard.js";
 import {
@@ -293,6 +294,7 @@ async function main() {
   // OPM 조치안의 확인 토큰 — 버튼에는 손잡이만 싣고 토큰은 여기(메모리)에만 둔다.
   const opmChips = new OpmChipStore();
   // 와탭 로그인 모드의 알림 규칙 [적용]/[취소] 확인 토큰도 같은 방식으로 둔다(물어본 사람에게 묶인다).
+  const cpuTrials = new CpuTrials();
   const ruleChips = new OpmChipStore();
   console.log(
     `[argus-slack-bot] token DB: ${USER_TOKENS_DB} encryption: ${
@@ -596,6 +598,13 @@ async function main() {
       return;
     }
 
+    const trial = whatapLogin && params.pcode === undefined ? parseCpuTrial(text) : undefined;
+    const trialDm = isDmMainThreadKey(threadKey) && privateCtx.channel.startsWith("D");
+    if (trial?.percent && !trialDm) {
+      await replyPrivately(privateCtx, "CPU 시험 알림은 스레드가 아닌 봇과의 DM 본문에 보내 주세요.");
+      return;
+    }
+
     // ── 자격 확인 ───────────────────────────────────────────
     // 와탭 로그인 모드: 연결된 와탭 계정이 있어야 한다 (기본 토큰 폴백 없음). 토큰이 곧
     // 만료되면 여기서 미리 갱신된다.
@@ -705,6 +714,39 @@ async function main() {
 
     try {
       if (!history.isActive()) return;
+      if (trial && trialDm && whatapLogin) {
+        const login = whatapLogin;
+        const ts = placeholderTs;
+        if (!ts) {
+          await say({ text: "시험 규칙을 확인할 메시지를 만들지 못했어요. 다시 요청해 주세요." });
+          return false;
+        }
+        const { pcode, percent } = trial;
+        const subject = login.store.get(teamId, userId)?.subject;
+        const active = () => history.isActive() && isWorkspaceActive(teamId) && !!subject && login.store.get(teamId, userId)?.subject === subject;
+        if (!active()) {
+          if (history.isActive()) await client.chat.update({ channel, ts, text: "와탭 계정을 확인하지 못했어요. 다시 로그인해 주세요." });
+          return false;
+        }
+        const view = percent ? await cpuTrials.preview({ teamId, userId, channel, ts, pcode, percent, active }, async (query, attempt) => {
+          if (attempt > 0) {
+            await client.chat.update({ channel, ts, text: "미리보기를 다시 요청하고 있어요. 아직 규칙을 저장하지 않았어요." }).catch(() => {});
+          }
+          return login.manager.withAccessToken(teamId, userId, accessToken => {
+            if (!active()) throw new Error("WhaTap link changed");
+            return runDirectToArgus({ argusDirect: { url: ARGUS_URL, apiToken: "", accessToken, engine: "go", timeouts: { totalMs: 55_000 } } }, query, pcode);
+          });
+        }) : {
+          text: `${pcode} 프로젝트에서 어떤 작업을 할까요? 시험 규칙은 꺼진 상태로 저장하고 바로 되돌릴 수 있어요.`,
+          blocks: optionsToBlocks([
+            { label: "CPU 95% 시험 알림 (꺼짐)", value: `${pcode} 프로젝트에 CPU 95% 시험 알림 만들어줘` },
+            { label: "기존 CPU 규칙 조회", value: `${pcode} 프로젝트의 기존 CPU 알림 규칙을 조회해줘` },
+          ], true),
+        };
+        if (!active()) return false;
+        await client.chat.update({ channel, ts, text: view.text, blocks: withTextSection(view.text, view.blocks) });
+        return true;
+      }
       // state 를 읽어 온 키. DM 스레드가 본문 대화를 이어받았으면 본문 대화의 키다.
       let stateKey = convKey;
       let state = history.get(convKey);
@@ -1254,6 +1296,56 @@ async function main() {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       client: client as any,
     });
+  });
+
+  app.action(/^cpu_trial:(apply|cancel|undo):[a-f0-9]{36}$/, async ({ ack, body, action, client }) => {
+    await ack();
+    const login = whatapLogin;
+    const b = body as { team?: { id?: string }; user?: { id?: string; team_id?: string }; channel?: { id?: string }; message?: { ts?: string; thread_ts?: string } };
+    const teamId = b.team?.id, userId = b.user?.id, channel = b.channel?.id, ts = b.message?.ts;
+    if (!login || !ARGUS_URL || !teamId || !userId || !channel?.startsWith("D") || !ts ||
+        (b.user?.team_id && b.user.team_id !== teamId) || (b.message?.thread_ts && b.message.thread_ts !== ts) || !isWorkspaceActive(teamId)) return;
+    const id = (action as { action_id?: string }).action_id ?? "";
+    const history = threadHistory.forWorkspace(teamId);
+    const view = await cpuTrials.click(id, { teamId, userId, channel, ts }, async (op, token, active) => {
+      // 인증만 먼저 끝낸다. 쓰기 요청은 401 예외도 재전송하지 않는다.
+      let accessToken: string;
+      try {
+        accessToken = await login.manager.accessToken(teamId, userId);
+      } catch (err) {
+        if (err instanceof LoginRequiredError) return err.expired ? "expired" : "login";
+        return "later";
+      }
+      if (!active()) return;
+      const resp = await fetch(`${ARGUS_URL}/v1/event-rules/${op}`, {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ confirmToken: token }),
+      });
+      return missingScope(resp.status, resp.headers.get("www-authenticate")) !== null ? "consent" : resp;
+    });
+    if (!history.isActive() || !isWorkspaceActive(teamId)) return;
+    if (typeof view === "string") {
+      const say = ({ text }: { text: string }) => client.chat.postEphemeral({ channel, user: userId, text });
+      if (view === "later") {
+        await say({ text: "와탭 로그인을 확인하지 못해 요청을 보내지 않았어요. 잠시 뒤 다시 눌러 주세요." });
+        return;
+      }
+      const label = id.includes(":undo:") ? "되돌리기" : id.includes(":cancel:") ? "취소" : "적용";
+      const lead = view === "consent" ? WRITE_CONSENT_LEAD.replace("[적용]", `[${label}]`)
+        : view === "expired" ? LOGIN_EXPIRED_LEAD : undefined;
+      await sendWhatapLoginLink(login, { teamId, userId, channel, isDm: false, say, client }, lead);
+      return;
+    }
+    if (!view) {
+      await client.chat.postEphemeral({ channel, user: userId, text: "이미 처리했거나 사용할 수 없는 버튼이에요. 계정과 규칙을 확인해 주세요." });
+      return;
+    }
+    const blocks = withTextSection(view.text, view.blocks) ?? [];
+    // 결과 표시만 재시도한다. 와탭에 같은 쓰기 요청을 다시 보내지 않는다.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const update = () => client.chat.update({ channel, ts, text: view.text, blocks: blocks as any });
+    try { await update(); } catch { if (isWorkspaceActive(teamId)) await update(); }
   });
 
   // chip apply/cancel 클릭 핸들러. action_id 가 `apply_event_rule:<key>` 또는

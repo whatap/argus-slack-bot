@@ -85,6 +85,7 @@ export interface RunResult {
    * 호출자(index.ts)가 Slack Block Kit button 으로 변환해서 같이 보냄.
    * 클릭 시 argus 의 /v1/event-rules/apply 또는 /cancel 호출.
    */
+  ruleInput?: unknown;
   chipActions: ChipAction[];
   /**
    * argusDirect 경로에서 받은 conversationId. 호출자가 ThreadHistory.setArgusConvId

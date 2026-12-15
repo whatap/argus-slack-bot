@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { ArgusStreamError } from "./argus-direct.js";
+import { ArgusHttpError, ArgusStreamError, ArgusTimeoutError } from "./argus-direct.js";
 import { ThreadHistory } from "./conversation.js";
 import { SqliteInstallationStore } from "./installations.js";
 import { OncallOwners } from "./oncall-auto.js";
@@ -203,7 +203,7 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
       },
     },
     fetch: async (url: string, init: RequestInit) => { fetches.push({ url, init }); return fetchReply(); },
-    URL, Date, setTimeout, clearTimeout,
+    URL, Date, AbortSignal, setTimeout, clearTimeout,
   };
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, sandbox);
   await ready.promise;
@@ -454,6 +454,397 @@ test("webhook opt-in leaves existing mention handling outside its channel untouc
 // ── 알림 규칙 [적용]/[취소] ───────────────────────────────────────────────────
 // 확인 토큰은 그 변경을 실행할 권한이다. 와탭 로그인 모드에서는 OPM 조치안처럼 토큰을 봇 메모리에만 두고 버튼에는
 // 손잡이만 싣는다. 버튼은 물어본 사람만 누를 수 있다. 레거시(공용 자격증명) 모드는 예전처럼 action_id 에 토큰을 싣는다.
+const trialText = "1234 프로젝트에 CPU 95% 시험 알림 만들어줘";
+const trialInput = { pcodes: [1234], rule: {
+  title: "Slack CPU 95% 시험", category: "server_base", enabled: false,
+  selectString: "oname == 'slack-alert-test-none'", receiver: [],
+  conditions: [{ level: "Warning", rule: "cpu >= 95" }],
+} };
+const trialAnswer = (input: unknown = trialInput, summary?: string, confirmToken = RULE_TOKEN) => fixtureAnswer({
+  ruleInput: input, text: "invalid model answer", chipActions: [
+    { type: "applyEventRules", label: "적용", payload: { confirmToken, targetLabel: trialInput.rule.title, action: "create", pcodeCount: summary ? 0 : 1, summary } },
+    { type: "cancelEventRules", label: "취소", payload: { confirmToken, targetLabel: trialInput.rule.title } },
+  ],
+});
+const trialButtons = (msg: any) => (msg.blocks ?? []).flatMap((b: any) => b.type === "actions" ? b.elements : []);
+
+test("CPU 시험: 로그인한 DM에서만 준비하고 원래 질문자가 한 번 적용한 ID만 되돌린다", async (t) => {
+  const f = await fixture(t); linkU1(f);
+  f.answerWith(n => n === 1 ? fixtureAnswer({ chipActions: [] }) : trialAnswer());
+  await f.message(trialText);
+  assert.equal(f.alertCalls.length, 2, "미리보기가 없으면 한 번만 다시 요청");
+  assert.equal(f.alertCalls[0].auth.engine, "go");
+  assert.equal(f.alertCalls[0].pcode, 1234);
+  assert.equal(f.directCalls[0].conversationId, undefined);
+  assert.ok(f.directCalls[0].text.includes(JSON.stringify(trialInput)));
+  const message = f.updates.at(-1);
+  const [apply, cancel] = trialButtons(message);
+  assert.match(message.text, /꺼짐/);
+  assert.match(apply.action_id, /^cpu_trial:apply:/);
+  assert.match(cancel.action_id, /^cpu_trial:cancel:/);
+  const click = (id: string, extra = {}) => f.action(id, undefined, "T1", { message, channel: "D1", ...extra });
+  await click(apply.action_id, { user: "U2" });
+  await click(apply.action_id, { channel: "D2" });
+  await click(apply.action_id, { message: { ...message, ts: "9.9" } });
+  await click(apply.action_id.replace(":apply:", ":undo:"));
+  assert.equal(f.fetches.length, 0);
+  const succeeded = [{ pcode: 1234, eventId: "rule-23" }];
+  f.replyWith(() => Response.json({ action: "create", succeeded, failed: null, rollbackToken: "rb_synthetic", rollbackExpiresAt: Date.now() + 600000 }));
+  await Promise.all([click(apply.action_id), click(apply.action_id)]);
+  await click(cancel.action_id);
+  assert.equal(f.fetches.length, 1);
+  assert.match(f.fetches[0].url, /\/event-rules\/apply$/);
+  assert.equal(JSON.parse(String(f.fetches[0].init.body)).confirmToken, RULE_TOKEN);
+  assert.equal(new Headers(f.fetches[0].init.headers).get("authorization"), `Bearer ${tokens.accessToken}`);
+  const saved = f.updates.at(-1);
+  assert.match(saved.text, /rule-23/);
+  const [undo] = trialButtons(saved);
+  f.replyWith(() => Response.json({ action: "delete", succeeded, failed: [] }));
+  await click(undo.action_id, { message: saved });
+  assert.match(f.fetches[1].url, /\/event-rules\/rollback$/);
+  assert.equal(JSON.parse(String(f.fetches[1].init.body)).confirmToken, "rb_synthetic");
+  assert.match(f.updates.at(-1).text, /삭제/);
+  assert.doesNotMatch(JSON.stringify(f.updates), /ct_synthetic|rb_synthetic|invalid model answer/);
+});
+
+test("CPU 시험: 다른 프로젝트·활성 규칙·불완전한 입력에는 버튼을 주지 않는다", async (t) => {
+  const f = await fixture(t); linkU1(f);
+  for (const input of [null, { ...trialInput, pcodes: [777] }, { ...trialInput, rule: { ...trialInput.rule, enabled: true } },
+    { ...trialInput, rule: { ...trialInput.rule, receiver: [1] } }, { ...trialInput, rule: { ...trialInput.rule, conditions: [] } }]) {
+    f.answerWith(() => trialAnswer(input));
+    await f.message(trialText);
+    assert.match(f.updates.at(-1).text, /확인하지 못/);
+    assert.equal(trialButtons(f.updates.at(-1)).length, 0);
+  }
+  assert.equal(f.fetches.length, 0);
+});
+
+test("CPU 시험: DM 스레드에서는 기존 대화로 넘기지 않고 본문으로 안내한다", async (t) => {
+  const f = await fixture(t); linkU1(f);
+  f.answerWith(() => fixtureAnswer({ chipActions: [] }));
+  await f.message("프로젝트 보여줘");
+  f.publicPosts.length = f.updates.length = 0;
+  f.answerWith(() => trialAnswer());
+  const thread = { thread_ts: "1.1", ts: "1.2" };
+  await f.message(trialText, thread);
+  assert.equal(f.directCalls.length, 1);
+  assert.match(f.publicPosts.at(-1).text, /DM 본문/);
+  assert.equal(f.publicPosts.at(-1).thread_ts, thread.thread_ts);
+  assert.equal([...f.updates, ...f.publicPosts].flatMap(trialButtons).length, 0);
+  await f.message("1234 프로젝트에 CPU 95% 알림 켜줘", thread);
+  assert.equal(f.directCalls[1].conversationId, "fixture-conv");
+});
+
+test("CPU 시험: 줄바꿈이 있어도 DM 스레드에서는 안내만 하고 본문에서는 같은 규칙을 미리 본다", async t => {
+  const f = await fixture(t); linkU1(f);
+  const multiline = "1234 프로젝트에 CPU 95%\n시험 알림 만들어줘";
+  const thread = { thread_ts: "1.1", ts: "1.2" };
+  await f.message(multiline, thread);
+  assert.equal(f.directCalls.length, 0);
+  assert.match(f.publicPosts.at(-1).text, /DM 본문/);
+  assert.equal([...f.updates, ...f.publicPosts].flatMap(trialButtons).length, 0);
+
+  f.answerWith(() => trialAnswer());
+  await f.message(trialText);
+  await f.message(multiline);
+  assert.equal(f.directCalls.length, 2);
+  assert.deepEqual(f.directCalls[1], f.directCalls[0]);
+  assert.equal(f.alertCalls[1].pcode, 1234);
+  assert.match(trialButtons(f.updates.at(-1))[0].action_id, /^cpu_trial:apply:/);
+  const ordinary = "1234 프로젝트에 CPU 95%\n알림 켜줘";
+  await f.message(ordinary, thread);
+  assert.equal(f.directCalls[2].text, ordinary);
+  assert.equal(f.fetches.length, 0);
+});
+
+test("CPU 시험: 채널에서 띄어 쓴 시험 요청도 DM 본문으로만 안내한다", async (t) => {
+  const f = await fixture(t); linkU1(f);
+  f.answerWith(() => trialAnswer());
+  await f.mention({ channel: "C1", user: "U1", ts: "1.0", text: "<@UBOT> 1234 프로젝트에 노드 cpu 95 % 이상 시험 알림 설정해 줘" });
+  await f.mention({ channel: "C1", user: "U1", ts: "2.0", text: "<@UBOT> 1234 프로젝트 에 CPU 95 % 시험 알림 만들어 줘" });
+  assert.equal(f.directCalls.length, 0);
+  assert.equal(f.privatePosts.length, 2);
+  assert.match(f.privatePosts[0].text, /DM 본문/);
+  assert.equal(f.publicPosts.length + f.updates.length, 0);
+});
+
+test("CPU 설정을 해 보고 싶을 때는 시험임을 명시해 선택하게 하고, 켜 달라는 요청은 그대로 보낸다", async (t) => {
+  const f = await fixture(t); linkU1(f);
+  await f.message("1234 프로젝트에 cpu 알림 설정해보고 싶어");
+  assert.equal(f.directCalls.length, 0);
+  assert.equal(trialButtons(f.updates.at(-1))[0].value, trialText);
+  await f.message("1234 프로젝트에 CPU 95% 알림 켜줘");
+  assert.equal(f.directCalls[0].text, "1234 프로젝트에 CPU 95% 알림 켜줘");
+});
+
+for (const cause of [new ArgusTimeoutError("total", 55), new ArgusStreamError("PROCESSING_ERROR", "temporary"), new ArgusHttpError("/v1/chat", 503, "unavailable")]) {
+  test(`CPU 시험: ${cause.name} 이후에는 미리보기만 한 번 더 요청한다`, async (t) => {
+    const f = await fixture(t); linkU1(f);
+    f.answerWith(n => { if (n === 1) throw cause; return trialAnswer(); });
+    await f.message(trialText);
+    assert.equal(f.alertCalls.length, 2);
+    assert.equal(trialButtons(f.updates.at(-1)).length, 2);
+    assert.ok(f.updates.some(m => /미리보기.*다시/.test(m.text)));
+    assert.equal(f.fetches.length, 0);
+  });
+}
+
+test("CPU 시험: 권한 오류는 재시도하지 않고 시간 초과가 반복돼도 두 번까지만 요청한다", async (t) => {
+  const f = await fixture(t, true, true, { captureErrors: true }); linkU1(f);
+  f.answerWith(() => { throw new ArgusHttpError("/v1/chat", 403, "denied"); });
+  await f.message(trialText);
+  assert.equal(f.alertCalls.length, 1);
+  f.answerWith(() => { throw new ArgusTimeoutError("total", 55); });
+  await f.message(trialText);
+  assert.equal(f.alertCalls.length, 3);
+  assert.equal(trialButtons(f.updates.at(-1)).length, 0);
+  assert.equal(f.fetches.length, 0);
+});
+
+test("CPU 시험: 적용 응답이 401이어도 같은 생성 요청을 다시 보내지 않는다", async (t) => {
+  const f = await fixture(t); linkU1(f);
+  f.answerWith(() => trialAnswer());
+  await f.message(trialText);
+  const message = f.updates.at(-1);
+  const [apply] = trialButtons(message);
+  f.replyWith(() => new Response(null, { status: 401 }));
+  await f.action(apply.action_id, undefined, "T1", { message, channel: "D1" });
+  assert.equal(f.fetches.length, 1);
+  assert.match(f.updates.at(-1).text, /확인하지 못/);
+});
+
+const deniedWrite = () => new Response(null, { status: 403,
+  headers: { "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="whatap:write"' } });
+
+async function trialClick(t: TestContext) {
+  const f = await fixture(t); linkU1(f);
+  f.answerWith(() => trialAnswer());
+  await f.message(trialText);
+  const message = f.updates.at(-1);
+  const [apply] = trialButtons(message);
+  const click = (user = "U1") => f.action(apply.action_id, undefined, "T1", { message, channel: "D1", user });
+  return { f, message, click };
+}
+
+test("CPU 시험: 쓰기 허락이 없으면 본인에게만 동의를 안내하고 같은 버튼의 수동 재시도만 허용한다", async t => {
+  const { f, message, click } = await trialClick(t);
+  f.replyWith(deniedWrite);
+  await click();
+  assert.equal(f.fetches.length, 1);
+  assert.equal(f.privatePosts.length, 1);
+  assert.equal(f.privatePosts[0].user, "U1");
+  assert.match(f.privatePosts[0].text, /WhaTap 설정 변경.*\n.*와탭 로그인 열기/);
+  assert.equal(f.updates.at(-1), message);
+  assert.doesNotMatch(JSON.stringify([...f.updates, ...f.publicPosts, ...f.privatePosts]), /synthetic-access|ct_synthetic/);
+  await click("U2");
+  f.links.save({ ...tokens, teamId: "T1", slackUserId: "U1", subject: "changed" });
+  await click();
+  assert.equal(f.fetches.length, 1);
+  linkU1(f);
+  f.replyWith(() => new Response(null, { status: 403 }));
+  await Promise.all([click(), click()]);
+  await click();
+  assert.equal(f.fetches.length, 2, "일반 403은 복원하지 않는다");
+  assert.equal(f.fetches[1].init.body, f.fetches[0].init.body);
+});
+
+test("CPU 시험: 전송 전 일시적인 로그인 갱신 실패만 비공개로 안내하고 다시 누를 수 있다", async t => {
+  const { f, click, message } = await trialClick(t);
+  saveLink(f, Date.now() - 1);
+  f.oauthClient.refresh = async () => { throw new TypeError("synthetic-refresh-error"); };
+  await click();
+  assert.equal(f.fetches.length, 0);
+  assert.equal(f.privatePosts.length, 1);
+  assert.match(f.privatePosts[0].text, /다시/);
+  assert.doesNotMatch(f.privatePosts[0].text, /synthetic/);
+  assert.equal(f.updates.at(-1), message);
+  linkU1(f);
+  await click();
+  assert.equal(f.fetches.length, 1);
+});
+
+test("CPU 시험: 갱신 거절로 연결이 사라지면 본인에게 로그인 링크만 보내고 버튼은 복원하지 않는다", async t => {
+  const { f, click } = await trialClick(t);
+  saveLink(f, Date.now() - 1);
+  f.oauthClient.refresh = expiredRefresh;
+  await click();
+  assert.equal(f.privatePosts.length, 1);
+  assert.match(f.privatePosts[0].text, /만료.*\n.*와탭 로그인 열기/);
+  linkU1(f);
+  await click();
+  assert.equal(f.fetches.length, 0);
+});
+
+test("CPU 시험: 쓰기 동의 대기 중에도 원래 만료 시각을 늘리지 않는다", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { f, click } = await trialClick(t);
+  f.replyWith(deniedWrite);
+  now += 240_000;
+  await click();
+  assert.equal(f.counts().loginCreates, 1);
+  now += 60_000;
+  await click();
+  assert.equal(f.fetches.length, 1);
+});
+
+test("CPU 시험: 로그인 갱신 도중 만료되면 전송하지 않는다", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { f, click } = await trialClick(t);
+  saveLink(f, now - 1);
+  f.oauthClient.refresh = async () => { now += 300_000; return tokens; };
+  await click();
+  assert.equal(f.fetches.length, 0);
+});
+
+test("CPU 시험: 전송 중 401 예외는 자동 재전송도 버튼 복원도 하지 않는다", async t => {
+  const { f, click } = await trialClick(t);
+  let refreshes = 0;
+  f.oauthClient.refresh = async () => { refreshes++; return tokens; };
+  f.replyWith(() => { throw Object.assign(new Error("synthetic-error"), { status: 401 }); });
+  await click();
+  await click();
+  assert.equal(f.fetches.length, 1);
+  assert.equal(refreshes, 0);
+  assert.match(f.updates.at(-1).text, /확인하지 못/);
+  assert.equal(trialButtons(f.updates.at(-1)).length, 0);
+});
+
+async function duplicateTrials(t: TestContext) {
+  const f = await fixture(t); linkU1(f);
+  let seq = 0;
+  f.client.chat.postMessage = async () => ({ ts: `1.${++seq}` });
+  f.answerWith(n => trialAnswer(trialInput, undefined, `ct_synthetic_${n}`));
+  const click = (message: any) => f.action(trialButtons(message)[0].action_id, undefined, "T1", { message, channel: "D1" });
+  const preview = async () => { await f.message(trialText); return f.updates.at(-1); };
+  const a = await preview(), b = await preview();
+  assert.notEqual(a.ts, b.ts);
+  assert.notEqual(trialButtons(a)[0].action_id, trialButtons(b)[0].action_id);
+  return { f, click, preview, a, b };
+}
+
+test("CPU 시험: 같은 규칙의 두 미리보기를 동시에 눌러도 한 번만 적용하고 되돌린 뒤 새로 적용한다", async t => {
+  const { f, click, preview, a, b } = await duplicateTrials(t);
+  const succeeded = [{ pcode: 1234, eventId: "rule-23" }];
+  f.replyWith(() => Response.json({ action: "create", succeeded, failed: [], rollbackToken: "rb_synthetic", rollbackExpiresAt: Date.now() + 60_000 }));
+  await Promise.all([click(a), click(b)]);
+  assert.equal(f.fetches.length, 1);
+  const saved = f.updates.at(-1);
+  assert.match(trialButtons(saved)[0].action_id, /^cpu_trial:undo:/);
+  await click(b);
+  assert.equal(trialButtons(await preview()).length, 0, "되돌리기 전에는 같은 규칙을 추가하지 않는다");
+  f.replyWith(deniedWrite);
+  await click(saved);
+  assert.match(f.privatePosts.at(-1).text, /WhaTap 설정 변경.*되돌리기/);
+  const entered = gate(), release = gate();
+  f.replyWith(() => {
+    const response = new Response();
+    t.mock.method(response, "json", async () => { entered.resolve(); await release.promise; return { action: "delete", succeeded, failed: [] }; });
+    return response;
+  });
+  const undo = click(saved);
+  await Promise.race([entered.promise, undo]);
+  assert.equal(f.fetches.length, 3);
+  assert.equal(trialButtons(await preview()).length, 0, "되돌리기가 끝나기 전까지 잠근다");
+  release.resolve();
+  await undo;
+  assert.match(f.fetches[2].url, /\/rollback$/);
+  assert.match(f.updates.at(-1).text, /삭제/);
+  await click(a); await click(b);
+  assert.equal(f.fetches.length, 3, "이전 미리보기는 되살리지 않는다");
+  f.replyWith(() => Response.json({ action: "create", succeeded, failed: [] }));
+  const fresh = await preview();
+  assert.equal(trialButtons(fresh).length, 2);
+  await click(fresh);
+  assert.equal(f.fetches.length, 4);
+  assert.match(f.fetches[3].url, /\/apply$/);
+});
+
+test("CPU 시험: 적용 전송 결과가 불명확하면 다른 메시지의 이전 미리보기도 소진한다", async t => {
+  const { f, click, a, b } = await duplicateTrials(t);
+  f.replyWith(() => { throw new TypeError("fetch failed"); });
+  await click(b);
+  await click(a);
+  assert.equal(f.fetches.length, 1);
+  assert.equal(JSON.parse(String(f.fetches[0].init.body)).confirmToken, "ct_synthetic_2");
+});
+
+for (const delayed of ["첫 응답", "재시도 응답", "시간 초과"]) {
+  test(`CPU 시험: 적용 응답 유실 후 늦게 끝난 같은 규칙의 미리보기를 폐기한다 (${delayed})`, async t => {
+    const now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const { f, click } = await trialClick(t);
+    const entered = gate(), release = gate();
+    f.client.chat.postMessage = async () => ({ ts: "2.1" });
+    f.answerWith(async n => {
+      if (delayed === "재시도 응답" && n === 2) throw new ArgusTimeoutError("total", 55);
+      entered.resolve();
+      await release.promise;
+      if (delayed === "시간 초과" && n === 2) throw new ArgusTimeoutError("total", 55);
+      return trialAnswer(trialInput, undefined, "ct_synthetic_late");
+    });
+    const late = f.message(trialText, { ts: "2.0" });
+    await entered.promise;
+    const attempts = f.directCalls.length;
+    f.replyWith(() => { throw new TypeError("fetch failed"); });
+    await click();
+    assert.match(f.fetches[0].url, /\/event-rules\/apply$/);
+    assert.match(f.updates.at(-1).text, /확인하지 못/);
+    release.resolve();
+    await late;
+    const message = f.updates.at(-1);
+    assert.equal(message.ts, "2.1");
+    const buttons = trialButtons(message);
+    if (buttons.length) await f.action(buttons[0].action_id, undefined, "T1", { message, channel: "D1" });
+    assert.deepEqual({ buttons: buttons.length, writes: f.fetches.length }, { buttons: 0, writes: 1 });
+    assert.equal(f.directCalls.length, attempts, "소진된 미리보기는 재시도하지 않는다");
+  });
+}
+
+test("CPU 시험: 적용 중이거나 저장된 규칙의 미리보기만 요청 전에 차단한다", async t => {
+  const { f, click } = await trialClick(t);
+  const entered = gate(), release = gate();
+  const response = new Response();
+  t.mock.method(response, "json", async () => {
+    entered.resolve();
+    await release.promise;
+    return { action: "create", succeeded: [{ pcode: 1234, eventId: "rule-23" }], failed: [],
+      rollbackToken: "rb_synthetic", rollbackExpiresAt: Date.now() + 60_000 };
+  });
+  f.replyWith(() => response);
+  const applying = click();
+  await entered.promise;
+  await f.message(trialText);
+  assert.equal(trialButtons(f.updates.at(-1)).length, 0);
+  f.answerWith(() => trialAnswer({ ...trialInput, pcodes: [777] }));
+  await f.message(trialText.replace("1234", "777"));
+  assert.equal(trialButtons(f.updates.at(-1)).length, 2);
+  release.resolve();
+  await applying;
+  assert.match(trialButtons(f.updates.at(-1))[0].action_id, /^cpu_trial:undo:/);
+  f.answerWith(() => trialAnswer());
+  await f.message(trialText);
+  assert.equal(trialButtons(f.updates.at(-1)).length, 0);
+  assert.deepEqual(f.alertCalls.map(c => c.pcode), [1234, 777]);
+  assert.equal(f.fetches.length, 1);
+});
+
+test("CPU 시험: 대상 조회가 실패하면 미리보기만 재확인하고 같은 이름이 있으면 중단한다", async (t) => {
+  const f = await fixture(t); linkU1(f);
+  const empty = (summary: string) => trialAnswer(trialInput, summary);
+  f.answerWith(n => n === 1 ? empty("Slack CPU 95% 시험 · 0 create / 0 skip / 1 fail") : trialAnswer());
+  await f.message(trialText);
+  assert.equal(f.alertCalls.length, 2);
+  assert.equal(trialButtons(f.updates.at(-1)).length, 2);
+  f.answerWith(() => empty("Slack CPU 95% 시험 · 0 create / 1 skip / 0 fail"));
+  await f.message(trialText);
+  assert.equal(f.alertCalls.length, 3);
+  assert.equal(trialButtons(f.updates.at(-1)).length, 0);
+  assert.match(f.updates.at(-1).text, /같은 이름/);
+  assert.equal(f.fetches.length, 0);
+});
+
 const RULE_TOKEN = "ct_synthetic-rule-token";
 const ruleChips = (token = RULE_TOKEN) => [
   { type: "applyEventRules", label: "적용", payload: { confirmToken: token, targetLabel: "CPU 80% 초과 알림",
