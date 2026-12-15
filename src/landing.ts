@@ -3,8 +3,8 @@
 // 랜딩 페이지 HTML — 봇의 OAuth installer 포트의 root path 에서 서빙.
 // Slack App Directory 의 앱 소개 페이지 역할: 개요, Slack 안에서의 동작, 설치,
 // 설치 후 할 일, 개인정보 링크, AI 답변 한계를 한 화면에 둔다.
-// 핵심 기능(알림 확인·알림 설정·조치)을 먼저 보인다. 바꾸는 작업은 버튼을 눌러야 실행된다는 것과,
-// 서버 조치(OPM 연결 환경)·알림 채널 자동 대응(설치만으로 켜지지 않음, 문의)의 조건을 같이 적는다.
+// 핵심 기능(알림 확인·알림 설정)을 먼저 보인다. 알림 규칙을 바꾸는 작업은 버튼을 눌러야 실행된다는 것을 같이 적는다.
+// 서버 조치 실행과 알림 채널 자동 대응은 지금 공개 범위에 없어 싣지 않는다(public-pages.test.ts 가 막는다).
 // inline CSS 라 외부 의존 0. 흰 바탕에 whatap.io 의 파랑(#296cf2)·보라(#8b52ff)를 AI 강조색으로 쓴다.
 // 예시 대화의 분석 과정은 봇의 진행 표시(composeStepStreamingBody)와 같은 모양이다: 도구 이름 (설명) · 소요 시간.
 
@@ -28,8 +28,6 @@ function icon(paths: string): string {
 }
 const BELL = `<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>`;
 const SLIDERS = `<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>`;
-const WRENCH = `<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>`;
-const ZAP = `<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>`;
 
 function addToSlackButton(): string {
   return `<a class="btn-slack" href="/slack/install">
@@ -46,10 +44,10 @@ export function landingPageHtml(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light" />
   <meta name="theme-color" content="#ffffff" />
-  <title>WhaTap AI — Slack에서 와탭 알림 확인부터 조치까지</title>
-  <meta name="description" content="Slack에서 와탭 알림을 확인하고, 알림 규칙을 만들고, 조치까지 이어 갑니다. 모든 조회와 변경은 내 와탭 권한 안에서 이뤄집니다." />
-  <meta property="og:title" content="WhaTap AI — Slack에서 와탭 알림 확인부터 조치까지" />
-  <meta property="og:description" content="Slack에서 와탭 알림을 확인하고, 알림 규칙을 만들고, 조치까지 이어 갑니다. 모든 조회와 변경은 내 와탭 권한 안에서 이뤄집니다." />
+  <title>WhaTap AI — Slack에서 와탭 알림 확인부터 설정까지</title>
+  <meta name="description" content="Slack에서 와탭 알림을 확인하고 알림 규칙을 만들거나 고칩니다. 모든 조회와 변경은 내 와탭 권한 안에서 이뤄집니다." />
+  <meta property="og:title" content="WhaTap AI — Slack에서 와탭 알림 확인부터 설정까지" />
+  <meta property="og:description" content="Slack에서 와탭 알림을 확인하고 알림 규칙을 만들거나 고칩니다. 모든 조회와 변경은 내 와탭 권한 안에서 이뤄집니다." />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
@@ -220,7 +218,6 @@ export function landingPageHtml(): string {
     .proposal-title { font-weight: 700; display: flex; align-items: center; gap: 6px; }
     .proposal-title svg { width: 15px; height: 15px; color: #616061; flex: none; }
     .proposal p { color: #3b4557; }
-    .risk { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #2eb67d; margin: 0 5px 0 1px; }
     .slack-btn.primary { background: #007a5a; border-color: #007a5a; color: #fff; }
 
     @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
@@ -265,7 +262,7 @@ export function landingPageHtml(): string {
     .chip svg { width: 14px; height: 14px; flex: none; }
 
     /* Core features */
-    .features { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin-top: 48px; }
+    .features { list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-top: 48px; }
     .feature {
       position: relative; overflow: hidden;
       display: flex; flex-direction: column;
@@ -286,12 +283,6 @@ export function landingPageHtml(): string {
     .f-btns { display: flex; gap: 6px; margin-top: 10px; }
     .f-btns .slack-btn { height: 26px; padding: 0 10px; font-size: 12px; }
     .feature > p.f-note { margin: -8px 0 18px; font-size: 13px; color: var(--muted); }
-    .integration { margin-top: 24px; display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; gap: 18px; align-items: center; padding: 22px 26px; border-radius: 16px; background: var(--ai-soft); border: 1px solid #e4e6fb; }
-    .integration .f-icon { margin-bottom: 0; background: #fff; }
-    .integration h3 { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 800; margin-bottom: 4px; }
-    .integration p { font-size: 15px; color: var(--ink-2); }
-    .integration .link-arrow { white-space: nowrap; font-size: 14px; }
-    .tag-opt { font-size: 11px; font-weight: 700; color: #1f6f4c; background: #e3f4ea; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
 
     /* Getting started */
     .start-grid { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 64px; align-items: start; }
@@ -356,8 +347,6 @@ export function landingPageHtml(): string {
       .start-grid, .split { grid-template-columns: minmax(0, 1fr); gap: 36px; }
       .prompts { grid-template-columns: minmax(0, 1fr); gap: 14px; }
       .features { grid-template-columns: minmax(0, 1fr); gap: 18px; }
-      .integration { grid-template-columns: 42px minmax(0, 1fr); }
-      .integration .link-arrow { grid-column: 2; }
     }
     @media (max-width: 640px) {
       .nav { display: none; }
@@ -370,8 +359,6 @@ export function landingPageHtml(): string {
       .pipeline { grid-template-columns: minmax(0, 1fr); row-gap: 32px; }
       .prompts, .commands { padding: 22px 20px; }
       .feature { padding: 24px 20px 20px; }
-      .integration { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 20px; }
-      .integration .link-arrow { grid-column: auto; }
       .cmd-grid { grid-template-columns: minmax(0, 1fr); }
       .cmd-grid li { grid-template-columns: 84px minmax(0, 1fr); }
       .rows li { grid-template-columns: 28px minmax(0, 1fr); }
@@ -410,15 +397,15 @@ export function landingPageHtml(): string {
       <div class="container">
         <div>
           <p class="badge">${spark("spark-badge")}WhaTap AI · Slack 앱</p>
-          <h1>와탭 알림,<br /><span class="grad">확인부터 조치까지</span></h1>
-          <p class="lede">알림이 오면 WhaTap AI가 원인을 분석하고, 알림 규칙을 만들거나 고치고, 조치안까지 제안합니다. 바꾸는 작업은 미리보기를 보고 내가 버튼을 눌러야 실행됩니다.</p>
+          <h1>와탭 알림,<br /><span class="grad">확인부터 설정까지</span></h1>
+          <p class="lede">알림이 오면 WhaTap AI가 원인을 분석하고 요청한 알림 규칙을 만들거나 고칩니다. 규칙은 미리보기를 보고 내가 버튼을 눌러야 바뀝니다.</p>
           <div class="cta-row">
             ${addToSlackButton()}
             <a class="link-arrow" href="#features">핵심 기능 보기<span aria-hidden="true">→</span></a>
           </div>
           <ul class="assurances">
             <li>${CHECK}내 와탭 권한 안에서만 조회하고 변경</li>
-            <li>${CHECK}알림 규칙 변경과 조치는 버튼으로 확인한 뒤 실행</li>
+            <li>${CHECK}알림 규칙 변경은 버튼으로 확인한 뒤 실행</li>
             <li>${CHECK}비밀번호는 Slack에 입력하지 않음</li>
           </ul>
         </div>
@@ -438,7 +425,7 @@ export function landingPageHtml(): string {
                 <div class="avatar avatar-user" aria-hidden="true">민</div>
                 <div>
                   <div class="msg-head"><b>김민준</b><span class="msg-time">오후 2:04</span></div>
-                  <div class="msg-text"><span class="mention">@WhaTap AI</span> 이 알림 원인 분석하고 조치 방법 알려줘</div>
+                  <div class="msg-text"><span class="mention">@WhaTap AI</span> 원인 분석하고 응답시간 알림도 걸어줘</div>
                 </div>
               </div>
               <div class="msg">
@@ -462,12 +449,12 @@ export function landingPageHtml(): string {
                       </ul>
                     </div>
                     <div class="proposal">
-                      <p class="proposal-title">${icon(WRENCH)}조치안 — 배치 작업 프로세스 재시작</p>
-                      <p>대상: web-02</p>
-                      <p>위험도: <span class="risk"></span>보통</p>
+                      <p class="proposal-title">${icon(SLIDERS)}알림 규칙 미리보기 — 결제 API 응답시간</p>
+                      <p>조건: 평균 응답시간 &gt; 3초, 5분 지속</p>
+                      <p>등급: Warning · 켜짐</p>
                     </div>
                     <div class="slack-actions" aria-hidden="true">
-                      <span class="slack-btn primary">조치 실행</span>
+                      <span class="slack-btn primary">적용</span>
                       <span class="slack-btn">취소</span>
                     </div>
                   </div>
@@ -483,8 +470,8 @@ export function landingPageHtml(): string {
     <section class="section section-soft" id="features">
       <div class="container">
         <p class="eyebrow">${spark("spark-eyebrow")}핵심 기능</p>
-        <h2>알림 확인, 알림 설정, 조치를 스레드 하나에서</h2>
-        <p class="section-lede">알림을 보고 원인을 묻고, 규칙을 고치고, 조치까지 이어 갑니다. 바꾸는 작업은 미리보기를 확인하고 질문한 사람이 버튼을 눌러야 실행됩니다.</p>
+        <h2>알림 확인과 알림 설정을 스레드 하나에서</h2>
+        <p class="section-lede">알림을 보고 원인을 물은 스레드에서 알림 규칙까지 고칩니다. 규칙을 바꾸는 작업은 미리보기를 확인하고 질문한 사람이 버튼을 눌러야 실행됩니다.</p>
         <ul class="features">
           <li class="feature">
             <span class="f-icon">${icon(BELL)}</span>
@@ -514,29 +501,7 @@ export function landingPageHtml(): string {
               <div class="f-btns" aria-hidden="true"><span class="slack-btn primary">적용</span><span class="slack-btn">취소</span></div>
             </div>
           </li>
-          <li class="feature">
-            <span class="f-icon">${icon(WRENCH)}</span>
-            <h3>조치</h3>
-            <p>분석 결과에 서버 조치안이 나오면 [조치 실행]으로 실행하고, 결과를 같은 스레드에 남깁니다.</p>
-            <p class="f-note">서버 조치는 OPM이 연결된 환경에서 쓸 수 있습니다.</p>
-            <div class="f-demo">
-              <p class="f-q">조치안 — 배치 작업 프로세스 재시작</p>
-              <ul>
-                <li>대상: web-02 · 위험도 보통</li>
-                <li>결재가 필요한지는 OPM 설정을 따릅니다</li>
-              </ul>
-              <div class="f-btns" aria-hidden="true"><span class="slack-btn primary">조치 실행</span><span class="slack-btn">취소</span></div>
-            </div>
-          </li>
         </ul>
-        <div class="integration">
-          <span class="f-icon">${icon(ZAP)}</span>
-          <div>
-            <h3>알림 채널 연동 <span class="tag-opt">선택 기능</span></h3>
-            <p>와탭 알림이 올라오는 채널에 연결하면 알림마다 [분석] 버튼을 붙이고, 해소되면 걸린 시간을 기록합니다. 당번이 자동 대응을 켜면 새 알림을 바로 분석해 미리 허용한 범위의 조치 하나를 당번 권한으로 실행하고, 해결되지 않으면 당번을 부릅니다. 설치만으로 켜지지 않는 기능이라 지원 페이지로 문의해 주세요.</p>
-          </div>
-          <a class="link-arrow" href="/support">도입 문의<span aria-hidden="true">→</span></a>
-        </div>
       </div>
     </section>
 
@@ -567,8 +532,8 @@ export function landingPageHtml(): string {
           <li>
             <span class="node">4</span>
             <h3>분석과 제안</h3>
-            <p>결과를 해석해 원인을 정리하고, 필요하면 알림 규칙 변경이나 조치안을 버튼과 함께 제안합니다.</p>
-            <span class="hint">답변 · 미리보기 · 조치안</span>
+            <p>결과를 해석해 원인을 정리하고 필요하면 알림 규칙 변경을 버튼과 함께 제안합니다.</p>
+            <span class="hint">답변 · 규칙 미리보기</span>
           </li>
         </ol>
         <div class="prompts">
@@ -614,7 +579,7 @@ export function landingPageHtml(): string {
               <span class="t-num">3</span>
               <div>
                 <h3>질문하기</h3>
-                <p>DM으로 묻거나 채널에서 <span class="nw"><code>@WhaTap AI</code>를</span> 멘션하세요. 알림 규칙 변경과 조치는 미리보기 아래 버튼을 눌러 실행합니다.</p>
+                <p>DM으로 묻거나 채널에서 <span class="nw"><code>@WhaTap AI</code>를</span> 멘션하세요. 알림 규칙 변경은 미리보기 아래 버튼을 눌러 실행합니다.</p>
               </div>
             </li>
           </ol>
@@ -647,7 +612,7 @@ export function landingPageHtml(): string {
         </div>
         <ul class="rows">
           <li><span class="mark">${CHECK}</span><span class="key">내 권한으로만 조회·변경</span><p>각 사용자가 연결한 와탭 계정으로 조회하고 바꿉니다. 권한은 와탭이 확인하므로 접근 권한이 없는 프로젝트는 조회되지 않고 설정도 바뀌지 않습니다.</p></li>
-          <li><span class="mark">${CHECK}</span><span class="key">바꾸는 작업은 버튼으로</span><p>알림 규칙 적용과 서버 조치는 미리보기를 확인한 뒤 질문한 사람이 버튼을 눌러야 실행됩니다. 다른 사람의 질문에서 나온 버튼은 누를 수 없습니다.</p></li>
+          <li><span class="mark">${CHECK}</span><span class="key">바꾸는 작업은 버튼으로</span><p>알림 규칙 적용은 미리보기를 확인한 뒤 질문한 사람이 버튼을 눌러야 실행됩니다. 다른 사람의 질문에서 나온 버튼은 누를 수 없습니다.</p></li>
           <li><span class="mark">${CHECK}</span><span class="key">비밀번호는 Slack 밖에서</span><p>로그인은 와탭 로그인 페이지에서 합니다. 비밀번호나 토큰을 Slack 메시지에 붙여넣지 마세요.</p></li>
           <li><span class="mark">${CHECK}</span><span class="key">채널 답은 모두가 봅니다</span><p>채널에서 물으면 채널의 모든 사람이 답을 봅니다. 혼자 볼 내용은 DM으로 물어보세요.</p></li>
           <li><span class="mark">${CHECK}</span><span class="key">연결 정보는 암호화</span><p>와탭 토큰은 암호화해 저장합니다. <span class="nw"><code>logout</code>을</span> 보내거나 앱을 삭제하면 지웁니다.</p></li>
@@ -661,7 +626,7 @@ export function landingPageHtml(): string {
         <div class="closing-panel">
           <div>
             <h2>팀 워크스페이스에 WhaTap AI를 추가하세요</h2>
-            <p>설치한 뒤 각자 <span class="nw"><code>login</code>으로</span> 와탭 계정을 연결하면 알림 확인부터 조치까지 Slack에서 이어 갈 수 있습니다.</p>
+            <p>설치한 뒤 각자 <span class="nw"><code>login</code>으로</span> 와탭 계정을 연결하면 알림 확인부터 설정까지 Slack에서 할 수 있습니다.</p>
           </div>
           ${addToSlackButton()}
         </div>
