@@ -3301,10 +3301,12 @@ test("DM 자동 분석 답: 해결 스크립트는 복사할 코드 블록으로
   const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
   await f.incoming(dmToggle());
   const fix = "NS=demo\nDEPLOY=web\noc set resources deployment/$DEPLOY -n $NS --requests=cpu=500m\noc rollout status deployment/$DEPLOY -n $NS --timeout=120s";
-  f.answerWith(() => fixtureAnswer({ text: "**결론** CPU 부족입니다.\n\n### 해결 스크립트\n```bash\n" + fix + "\n```" }));
+  // 답이 닫는 표시 뒤에 글을 붙여 와도 스크립트는 따로 선 블록이다.
+  f.answerWith(() => fixtureAnswer({ text: "**결론** CPU 부족입니다.\n\n### 해결 스크립트\n```bash\n" + fix + "\n```## 재확인 결과\n결론은 같습니다." }));
   await f.incoming(dmPending());
   const shown = f.updates.at(-1).blocks;
-  assert.equal(shown.map((b: any) => b.type).join(" "), "context section rich_text");
+  assert.equal(shown.map((b: any) => b.type).join(" "), "context section rich_text section");
+  assert.equal(shown[3].text.text, "*재확인 결과*\n결론은 같습니다.");
   assert.match(shown[1].text.text, /^\*결론\* CPU 부족입니다\.\n\n\*해결 스크립트\*$/);
   // 변수는 값으로 풀려, 붙여 넣으면 그대로 실행되는 명령만 남는다.
   assert.equal(shown[2].elements[0].elements[0].text, "oc set resources deployment/web -n demo --requests=cpu=500m\noc rollout status deployment/web -n demo --timeout=120s");

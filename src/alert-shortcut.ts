@@ -172,10 +172,11 @@ export function runnableScript(code: string, namespace?: string): string | undef
 
 /** 답의 코드블록을 실행해도 되는 명령으로 고치고, 그렇게 못 하는 블록은 안내로 바꾼다. */
 export function guardScripts(answer: string, namespace?: string): string {
+  // 답이 닫는 표시 바로 뒤에 글을 이어 붙이기도 한다("```## 재확인"). 블록 앞뒤를 줄로 떼어 뒤의 글과 섞이지 않게 한다.
   const out = answer.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code: string) => {
     const script = runnableScript(code, namespace);
-    return script ? "```\n" + script + "\n```" : SCRIPT_HIDDEN_NOTE;
-  });
+    return "\n" + (script ? "```\n" + script + "\n```" : SCRIPT_HIDDEN_NOTE) + "\n";
+  }).replace(/\n{3,}/g, "\n\n").trim();
   // 닫히지 않은 코드블록은 어디까지가 명령인지 알 수 없다. 통째로 뺀다.
   const open = out.split("```").length % 2 === 0 ? out.lastIndexOf("```") : -1;
   return open < 0 ? out : `${out.slice(0, open).trimEnd()}\n${SCRIPT_HIDDEN_NOTE}`;

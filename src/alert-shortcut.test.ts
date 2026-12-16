@@ -67,8 +67,11 @@ test("runnableScript: 허용한 oc 명령만 남기고 변수는 값으로 풀�
 
 test("guardScripts: 통과한 블록은 고친 명령으로, 못 통과한 블록과 닫히지 않은 블록은 안내로 바꾼다", () => {
   assert.equal(guardScripts("앞\n```bash\nNS=demo\noc -n $NS set resources deployment/web --requests=cpu=500m\n```\n뒤", "demo"),
-    "앞\n```\noc -n demo set resources deployment/web --requests=cpu=500m\n```\n뒤");
-  assert.equal(guardScripts("앞\n```bash\noc delete pod web-1 -n demo\n```\n뒤", "demo"), "앞\n" + SCRIPT_HIDDEN_NOTE + "\n뒤");
+    "앞\n\n```\noc -n demo set resources deployment/web --requests=cpu=500m\n```\n\n뒤");
+  assert.equal(guardScripts("앞\n```bash\noc delete pod web-1 -n demo\n```\n뒤", "demo"), "앞\n\n" + SCRIPT_HIDDEN_NOTE + "\n\n뒤");
   assert.equal(guardScripts("파드를 delete 하지 마세요.", "demo"), "파드를 delete 하지 마세요.");
   assert.equal(guardScripts("확인\n```bash\noc get pods", "demo"), "확인\n" + SCRIPT_HIDDEN_NOTE);
+  // 닫는 표시에 글이 붙어 와도 블록은 제 줄에 따로 선다.
+  assert.equal(guardScripts("### 해결 스크립트\n```bash\noc -n demo get pods\n```## 재확인 결과\n결론은 같습니다.", "demo"),
+    "### 해결 스크립트\n\n```\noc -n demo get pods\n```\n## 재확인 결과\n결론은 같습니다.");
 });
