@@ -38,7 +38,7 @@ export class WhatapLinkStore {
   private db: Database.Database;
   private key: Buffer;
 
-  constructor(dbPath: string, encryptionSecret: string) {
+  constructor(dbPath: string, encryptionSecret: string, private readonly onLinkChange?: (team: string, user?: string) => void) {
     if (!encryptionSecret) {
       throw new Error("WhatapLinkStore: 토큰 암호화 키(SLACK_TOKENS_ENCRYPTION_KEY)가 필요해요");
     }
@@ -62,7 +62,7 @@ export class WhatapLinkStore {
     `);
   }
 
-  save(link: WhatapLink): void {
+  save(link: WhatapLink, reason: "login" | "refresh" = "login"): void {
     this.db
       .prepare(
         `INSERT INTO whatap_oauth_links
@@ -88,6 +88,7 @@ export class WhatapLinkStore {
         link.scope ?? null,
         Date.now(),
       );
+    if (reason === "login") this.onLinkChange?.(link.teamId, link.slackUserId);
   }
 
   get(teamId: string, slackUserId: string): WhatapLink | null {
@@ -107,7 +108,9 @@ export class WhatapLinkStore {
   }
 
   deleteTeam(teamId: string): number {
-    return this.db.prepare(`DELETE FROM whatap_oauth_links WHERE team_id = ?`).run(teamId).changes;
+    const count = this.db.prepare(`DELETE FROM whatap_oauth_links WHERE team_id = ?`).run(teamId).changes;
+    this.onLinkChange?.(teamId);
+    return count;
   }
 
   private decode(row: LinkRow): WhatapLink {
@@ -127,6 +130,7 @@ export class WhatapLinkStore {
     const r = this.db
       .prepare(`DELETE FROM whatap_oauth_links WHERE team_id = ? AND slack_user_id = ?`)
       .run(teamId, slackUserId);
+    this.onLinkChange?.(teamId, slackUserId);
     return r.changes > 0;
   }
 

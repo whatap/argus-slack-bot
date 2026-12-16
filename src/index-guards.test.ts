@@ -276,6 +276,131 @@ function selectedAlert() {
   return m;
 }
 
+const dmEnv = { SLACK_DM_PENDING_TARGET: "T1:D1:U1:BFIXTURE:42" };
+const dmTime = (offset: number) => `${Math.floor(Date.now() / 1000) + offset}.000001`;
+const dmToggle = (command = "켜기", offset = -15) => ({ channel_type: "im", channel: "D1", user: "U1",
+  text: `42 Pending 자동 분석 ${command}`, ts: dmTime(offset) });
+function dmPending() {
+  const m = { ...selectedAlert(), channel_type: "im", channel: "D1", ts: dmTime(-1) };
+  const a = m.attachments[0];
+  a.pretext = "[Warning][KUBERNETES][test-project][test-target][[AI] Slack Pending Pod · demo]";
+  a.text = a.text.replace("서버 이름", "에이전트 이름").replace("2025-01-31 09:00:00 +0900",
+    new Date(Date.now() - 2000).toISOString().slice(0, 19).replace("T", " ") + " +0000");
+  a.text += "\n메트릭스 이름 : pending_pod\n알림 라벨 : namespace=demo";
+  return m;
+}
+
+test("DM Pending: explicit consent, one isolated OAuth answer in the original thread, no approval path", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  const m = dmPending();
+  await f.incoming(m);
+  assert.equal(f.publicPosts.length + f.tokenRequests(), 0);
+  await f.incoming(dmToggle());
+  assert.match(f.publicPosts.at(-1)?.text ?? "", /자동 분석.*켰/);
+  assert.equal(f.tokenRequests(), 0);
+  await Promise.all([f.incoming(m), f.incoming(m), f.incoming({ ...m, ts: dmTime(0) })]);
+  // 알림 스레드에 분석 중이라고 먼저 알리고, 끝나면 그 글을 답으로 바꾼다. 같은 알림은 한 번만 분석한다.
+  assert.equal(f.publicPosts.length, 2);
+  assert.equal(f.publicPosts[1].thread_ts, m.ts);
+  assert.match(f.publicPosts[1].text, /분석하고 있어요/);
+  assert.equal(f.publicPosts[1].blocks, undefined);
+  assert.equal(f.updates.length, 1);
+  const reply = f.updates[0];
+  assert.equal(reply.channel, "D1");
+  assert.equal(reply.ts, "1.1");
+  // 답은 제목 줄과 본문이다. 본문은 굵게·목록만 살리고 링크와 멘션은 만들지 않는다(verbatim).
+  assert.equal(reply.blocks.map((b: any) => b.type).join(" "), "context section");
+  assert.match(reply.blocks[0].elements[0].text, /WhaTap AI 분석.*자동 조치는 없/);
+  assert.deepEqual([reply.blocks[1].text.type, reply.blocks[1].text.verbatim], ["mrkdwn", true]);
+  assert.match(reply.blocks[1].text.text, /fixture answer/);
+  assert.equal(f.directCalls.length, 1);
+  assert.equal(f.alertCalls[0].pcode, 42);
+  assert.equal(f.alertCalls[0].auth.requireComplete, true);
+  assert.equal(f.alertCalls[0].auth.accessToken, tokens.accessToken);
+  assert.equal(f.directCalls[0].conversationId, undefined);
+  assert.match(f.directCalls[0].text, /archiveId=17/);
+  assert.doesNotMatch(f.directCalls[0].text, /ignore|@channel|test-target/);
+  // 방금 온 Pending 알림은 검증한 네임스페이스와 최근 10분 구간을 질문에 넣는다(접은 데이터에는 아직 없다).
+  assert.match(f.directCalls[0].text, /^42 프로젝트 demo 네임스페이스의 Pending 파드를 조회해.*\n방금 도착한 알림이야\. 조회 구간은 최근 10분/);
+  assert.equal(f.fetches.length, 0);
+});
+
+test("DM Pending: disabled by default; no user token, shared channel, spoofed owner, thread or credential fallback", async t => {
+  const g = await fixture(t); linkU1(g);
+  await g.incoming(dmToggle());
+  await g.incoming(dmPending());
+  assert.equal(g.publicPosts.length + g.tokenRequests(), 0);
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  for (const extra of [{ user: "U2" }, { team: "T2" }, { channel: "D2" }, { subtype: "message_changed" },
+    { text: "43 Pending 자동 분석 켜기" }, { bot_id: "BFIXTURE" }, { thread_ts: "1.1" }, { edited: {} }, { ts: dmTime(-600) }]) {
+    await f.incoming({ ...dmToggle(), ...extra });
+  }
+  for (const bad of [{ team_id: "T2" }, { is_ext_shared_channel: true }, { authorizations: USER_AUTHORIZATION }]) await f.incoming(dmToggle(), bad);
+  await f.incoming(dmPending());
+  assert.equal(f.publicPosts.length + f.tokenRequests(), 0);
+  f.links.delete("T1", "U1");
+  await f.incoming(dmToggle());
+  assert.match(f.publicPosts.at(-1).text, /login/);
+  linkU1(f);
+  await f.incoming(dmPending());
+  assert.equal(f.tokenRequests() + f.counts().credsLookups, 0);
+});
+
+test("DM Pending: only a fresh pinned Warning with matching archive origin, project, label and metric", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  await f.incoming(dmToggle());
+  const m = dmPending();
+  for (const extra of [{ bot_id: "BOTHER" }, { bot_id: "BSELF" }, { team: "T2" }, { channel: "D2" }, { subtype: "message_changed" },
+    { thread_ts: m.ts }, { edited: {} }, { ts: dmTime(-50) }, { bot_id: undefined }, { attachments: [] }]) await f.incoming({ ...m, ...extra });
+  for (const bad of [{ team_id: "T2" }, { is_ext_shared_channel: true }, { authorizations: USER_AUTHORIZATION }]) await f.incoming(m, bad);
+  for (const [bad, replacement] of [["[AI]", "RECOVERED: [AI]"], ["[AI]", "DISABLED: [AI]"], ["Warning", "Info"], ["Pending", "Other"],
+    ["namespace=demo", "namespace=other"], ["pending_pod", "cpu"], ["issuer.invalid", "wrong.invalid"], ["42", "43"], ["archiveId", "wrong"],
+    ["이벤트 시작 시간 : ", "이벤트 시작 시간 : 2025-01-01 00:00:00 +0000\\n무효 : "]]) {
+    const a = m.attachments[0];
+    await f.incoming({ ...m, attachments: [{ pretext: a.pretext.replace(bad, replacement), text: a.text.replaceAll(bad, replacement) }] });
+  }
+  assert.equal(f.tokenRequests(), 0);
+  f.answerWith(() => trialAnswer());
+  await f.incoming(m);
+  assert.equal(f.tokenRequests(), 1);
+  assert.match(JSON.stringify(f.updates.at(-1)), /oc get pods/);
+  assert.doesNotMatch(JSON.stringify([f.publicPosts, f.updates]), /apply_event_rule|invalid model answer/);
+  assert.equal(f.fetches.length, 0);
+});
+
+test("DM Pending: stopping while analyzing discards the reply and a retried older command cannot re-enable", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  const start = dmToggle();
+  await f.incoming(start);
+  const entered = gate(), finish = gate();
+  f.answerWith(async () => { entered.resolve(); await finish.promise; return fixtureAnswer(); });
+  const run = f.incoming(dmPending());
+  await entered.promise;
+  await f.incoming(dmToggle("끄기", 0));
+  finish.resolve(); await run;
+  await f.incoming(start);
+  await f.incoming(dmToggle("상태", 1));
+  assert.match(f.publicPosts.at(-1).text, /꺼짐/);
+  // 분석 중이라던 글은 답 대신 꺼졌다는 안내로 바뀐다.
+  assert.equal(f.updates.length, 1);
+  assert.match(f.updates[0].text, /자동 분석이 꺼져/);
+  assert.doesNotMatch(JSON.stringify([f.publicPosts, f.updates]), /fixture answer/);
+});
+
+test("DM Pending: token rotation preserves consent, re-linking the same account resets it", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  await f.incoming(dmToggle());
+  f.links.save(f.links.get("T1", "U1")!, "refresh");
+  await f.incoming(dmToggle("상태"));
+  assert.match(f.publicPosts.at(-1).text, /켜짐/);
+  f.answerWith(() => { f.links.delete("T1", "U1"); linkU1(f); return fixtureAnswer(); });
+  await f.incoming(dmPending());
+  assert.equal(f.tokenRequests(), 1);
+  await f.incoming(dmToggle("상태"));
+  assert.match(f.publicPosts.at(-1).text, /꺼짐/);
+  assert.doesNotMatch(JSON.stringify([f.publicPosts, f.updates]), /fixture answer/);
+});
+
 test("message shortcut: acknowledge first, isolate clicker OAuth and never post publicly or forward Slack prose", async t => {
   const f = await fixture(t); linkU1(f);
   await f.shortcut(selectedAlert(), {}, async () => { assert.equal(f.tokenRequests(), 0); });
@@ -583,6 +708,7 @@ test("Pending DM: reject inconsistent confirmation plan even when tool arguments
   const f = await fixture(t); linkU1(f);
   const text = "42 프로젝트에 demo-ns 네임스페이스 Pending Pod 알림 설정해줘";
   const invalid: Array<(a: any) => void> = [a => { a.preview.items[0].pcode = 43; }, a => { a.preview.items.push({}); },
+    a => { a.preview.truncated = 1; },
     a => { delete a.preview.rule.selectString; }, a => { a.preview.rule.conditions[0].rule = "pending_pod >= 0"; },
     a => { a.preview.rule.enabled = false; }, a => { a.preview.rule.stateful = false; }, a => { a.preview.rule.receiver = ["other"]; },
     a => { a.preview.rule.alertLabel = ["node"]; }, a => { a.preview = null; }, a => { delete a.preview; delete a.summary; }];
@@ -612,8 +738,11 @@ test("Pending DM: stateful by namespace, Slack consent and apply are separate, n
   const msg = f.updates.at(-1);
   assert.match(msg.text, /Slack으로 알림을 받겠습니까/);
   assert.match(msg.text, /기존 수신자/);
-  const [apply, , yes, no] = trialButtons(msg);
+  // 받을 곳을 먼저 묻고 저장 버튼은 맨 아래에 둔다.
+  const [yes, no, apply, cancel] = trialButtons(msg);
   assert.match(apply.action_id, /^pending_alert:apply:/);
+  assert.match(cancel.action_id, /^pending_alert:cancel:/);
+  assert.match(JSON.stringify(msg.blocks.at(-2)), /\[적용\]을 누르세요.*\[되돌리기\]/);
   const url = new URL(yes.url);
   assert.equal(url.origin + url.pathname, "https://slack.com/oauth/authorize");
   assert.equal(url.searchParams.get("client_id"), "123.456");
@@ -2939,4 +3068,252 @@ test("와탭 로그인 모드가 아니면 슬래시 명령은 토큰 등록 방
   assert.ok(f.slashReplies.every((reply) => reply.response_type === "ephemeral"));
   assert.equal(f.publicPosts.length + f.privatePosts.length, 0);
   assert.equal(f.counts().argusCalls, 0);
+});
+
+// WhaTap sends an occurrence id, not the saved rule id. Exercise both routes
+// through the actual Slack listeners, including a second rule in the same DM.
+function scopedAlert(pod: boolean, id: number) {
+  const m = dmPending(); m.ts = dmTime(2);
+  const a = m.attachments[0];
+  a.text = a.text.replace(/이벤트 시작 시간 : .+/, "이벤트 시작 시간 : " +
+    new Date(Date.now() + 1000).toISOString().slice(0, 19).replace("T", " ") + " +0000").replace("archiveId=17", `archiveId=${id}`);
+  if (!pod) {
+    a.pretext = "[Critical][Server][test-project][test-target][[AI] CPU 95]";
+    a.text = a.text.replace("pending_pod", "cpu").replace("알림 라벨 : namespace=demo", "알림 라벨 : host=a");
+  }
+  a.text += "\n알림 종류 : METRICS\n알림 조건 : " + (pod ? "pending_pod &gt; 0\n이벤트 대상 필터링 : namespace == 'demo'" : "cpu >= 95");
+  return m;
+}
+
+async function setupRule(f: Awaited<ReturnType<typeof fixture>>, pod: boolean) {
+  const cpu = { pcodes: [42], rule: { title: "CPU 95", category: "server_base", enabled: true, conditions: [{ level: "Critical", rule: "cpu >= 95" }] } };
+  f.answerWith(() => podAnswer(pod ? f.directCalls.at(-1)!.text : `미리보기에서 멈춰. ${JSON.stringify(cpu)}`));
+  await f.message(pod ? "42 프로젝트에 demo 네임스페이스 Pending Pod 알림 설정해줘" : "42 프로젝트의 서버 CPU가 95 이상이면 알림 만들어줘");
+  f.answerWith(() => fixtureAnswer());
+  const message = f.updates.at(-1);
+  const shown = JSON.stringify(message.blocks);
+  assert.match(shown, /Slack으로 알림을 받겠습니까/);
+  assert.match(shown, /원인과 조치 방안.*자동.*분석/);
+  const click = (pattern: RegExp, user = "U1", msg = message) => {
+    const button = trialButtons(msg).find((e: any) => pattern.test(e.action_id));
+    assert.ok(button, `missing button: ${pattern}`);
+    return f.action(button.action_id, undefined, "T1", { user, channel: "D1", message: msg });
+  };
+  f.replyWith(() => Response.json({ action: "create", succeeded: [{ pcode: 42, eventId: pod ? "i42" : "i43" }], failed: [],
+    rollbackToken: "undo", rollbackExpiresAt: Date.now() + 120000 }));
+  return { click, apply: () => click(/:apply:|^apply_event_rule:/), message };
+}
+
+for (const pod of [false, true]) test(`Rule preferences: independent delivery & explicit analysis, pod=${pod}`, async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  const { click, apply } = await setupRule(f, pod);
+  await click(/^alert_delivery:skip/);
+  await click(/^alert_analysis:on:/);
+  await f.incoming(scopedAlert(pod, 101));
+  assert.equal(f.fetches.length, 0);
+  assert.equal(f.directCalls.length, 1);
+  await apply();
+  const saved = f.updates.at(-1);
+  assert.match(JSON.stringify(saved.blocks), /자동 분석.*켜짐/);
+  const other = await setupRule(f, !pod);
+  await other.click(/^alert_analysis:off:/); await other.apply();
+  await f.incoming(scopedAlert(!pod, 102));
+  const changed = scopedAlert(pod, 103);
+  changed.attachments[0].text += pod ? "" : "\n이벤트 대상 필터링 : host == 'a'";
+  if (pod) changed.attachments[0].text = changed.attachments[0].text.replace("namespace=demo", "namespace=other");
+  await f.incoming(changed);
+  const wrong = scopedAlert(pod, 104);
+  wrong.attachments[0].text = wrong.attachments[0].text.replace("알림 조건 : ", "알림 조건 : other_");
+  await f.incoming(wrong);
+  assert.equal(f.directCalls.length, 2);
+  await f.incoming(scopedAlert(pod, 105)); await f.incoming(scopedAlert(pod, 105));
+  assert.equal(f.directCalls.length, 3);
+  assert.match(f.directCalls.at(-1)!.text, /archiveId=105/);
+  assert.doesNotMatch(f.directCalls.at(-1)!.text, /ignore|@channel/);
+  await click(/^alert_analysis:off:/, "U1", saved);
+  await f.incoming(scopedAlert(pod, 106));
+  assert.equal(f.directCalls.length, 3);
+});
+
+test("Rule preferences: no implied consent, no cross-owner, stale, cancelled or failed choices", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  const a = await setupRule(f, false);
+  await a.click(/^alert_delivery:open/); await a.click(/^alert_analysis:on:/, "U2");
+  await a.click(/^alert_analysis:on:/, "U1", { ...a.message, ts: "wrong" });
+  await a.apply(); await a.click(/^alert_analysis:on:/);
+  await f.incoming(scopedAlert(false, 110));
+  assert.equal(f.directCalls.length, 1);
+  const b = await setupRule(f, true);
+  await b.click(/^alert_analysis:on:/);
+  f.replyWith(() => Response.json({ cancelled: true }));
+  await b.click(/:cancel:/); await b.click(/^alert_analysis:on:/);
+  await f.incoming(scopedAlert(true, 111));
+  const c = await setupRule(f, true); await c.click(/^alert_analysis:on:/);
+  f.replyWith(() => Response.json({ action: "create", succeeded: [{ pcode: 43, eventId: "wrong" }], failed: [] }));
+  await c.apply(); await f.incoming(scopedAlert(true, 112));
+  assert.equal(f.directCalls.length, 3);
+});
+
+test("Rule preferences: an existing CPU alert can opt in from DM settings, only for future matches", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  const msg = scopedAlert(false, 120);
+  await f.incoming({ ...msg, bot_id: "BOTHER" });
+  await f.incoming({ ...dmToggle(), text: "알림 분석 설정" });
+  assert.equal(trialButtons(f.updates.at(-1)).length, 0);
+  await f.incoming(msg);
+  await f.incoming({ ...dmToggle(), text: "알림 분석 설정" });
+  const menu = f.updates.at(-1);
+  assert.match(JSON.stringify(menu.blocks), /CPU 95/);
+  assert.doesNotMatch(JSON.stringify(menu.blocks), /ignore|@channel/);
+  assert.equal(f.directCalls.length, 0);
+  const click = (message: any, i: number) => f.action(trialButtons(message)[i].action_id, undefined, "T1", { message, channel: "D1" });
+  await click(menu, 0);
+  const on = f.updates.at(-1);
+  await f.incoming(scopedAlert(false, 121));
+  assert.equal(f.directCalls.length, 1);
+  await click(on, 1);
+  await click(menu, 0); // Slack retries a previous action after the opt-out.
+  await f.incoming(scopedAlert(false, 122));
+  assert.equal(f.directCalls.length, 1);
+});
+
+test("Rule preferences: Pending opt-out and undo invalidate active choices", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  const { click, apply } = await setupRule(f, true);
+  await click(/^alert_analysis:on:/); await apply();
+  const saved = f.updates.at(-1);
+  await f.incoming(dmToggle("끄기", 1));
+  await f.incoming(scopedAlert(true, 130));
+  assert.equal(f.directCalls.length, 1);
+  await f.incoming({ ...dmToggle(), text: "알림 분석 설정" });
+  const menu = f.updates.at(-1);
+  await click(/^alert_analysis:on:/, "U1", menu);
+  await f.incoming(scopedAlert(true, 131));
+  assert.equal(f.directCalls.length, 2);
+  f.replyWith(() => Response.json({ action: "delete", succeeded: [{ pcode: 42, eventId: "i42" }], failed: [] }));
+  await click(/:undo:/, "U1", saved);
+  await f.incoming(scopedAlert(true, 132));
+  assert.equal(f.directCalls.length, 2);
+});
+
+test("Rule preferences: existing Pending setup offers exact matching without a new create", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  f.answerWith(() => podAnswer(f.directCalls.at(-1)!.text, p => {
+    p.pcodeCount = 0; p.summary = `${p.targetLabel} · 0 create / 1 skip / 0 fail`; delete p.preview;
+  }));
+  await f.message("42 프로젝트에 demo 네임스페이스 Pending Pod 알림 설정해줘");
+  const message = f.updates.at(-1);
+  assert.doesNotMatch(JSON.stringify(message.blocks), /pending_alert:apply:/);
+  const on = trialButtons(message).find((a: any) => a.action_id.startsWith("alert_analysis:on:"));
+  assert.ok(on);
+  await f.action(on.action_id, undefined, "T1", { message, channel: "D1" });
+  await f.incoming(scopedAlert(true, 140));
+  assert.equal(f.fetches.length, 0);
+  assert.equal(f.directCalls.length, 2);
+});
+
+test("help: DM 본문에서는 할 수 있는 일과 버튼을 보이고, 자동 분석 안내와 설정 버튼은 그 DM 의 주인에게만 보인다", async t => {
+  const plain = await fixture(t); linkU1(plain);
+  await plain.message("help");
+  const base = plain.publicPosts.at(-1);
+  assert.match(base.text, /할 수 있는 일[\s\S]*조회[\s\S]*알림 만들기[\s\S]*와탭 계정 연결/);
+  assert.doesNotMatch(base.text, /알림 AI 분석|알림 분석 설정/);
+  assert.equal(trialButtons(base).map((b: any) => b.value).join("|"), "내 프로젝트 보여줘");
+  // 스레드 안이나 채널에서는 버튼 없이 글만 보낸다.
+  await plain.message("help", { thread_ts: "0.9" });
+  assert.equal(plain.publicPosts.at(-1).blocks, undefined);
+
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  await f.message("도움말");
+  const help = f.publicPosts.at(-1);
+  assert.match(help.text, /알림 AI 분석[\s\S]*알림 분석 설정/);
+  assert.match(help.text, /`42 프로젝트에 <네임스페이스> 네임스페이스 Pending Pod 알림 설정해줘`/);
+  // 버튼은 할 수 있는 일 바로 아래, 계정 안내보다 위에 둔다.
+  assert.equal(help.blocks.map((b: any) => b.type).join(" "), "section actions divider section");
+  assert.match(help.blocks[0].text.text, /^\*WhaTap AI로 할 수 있는 일\*[\s\S]*WhaTap AI로 분석`$/);
+  assert.match(help.blocks[3].text.text, /^\*와탭 계정 연결:\*[\s\S]*채널의 모든 사람이 답을 봐요\.$/);
+  const row = help.blocks[1];
+  assert.match(row.block_id, /_dm_main$/);
+  assert.equal(row.elements.map((b: any) => b.value).join("|"), "내 프로젝트 보여줘|알림 분석 설정");
+  const click = (extra: Record<string, unknown> = {}) => f.action(row.elements[1].action_id, undefined, "T1",
+    { message: { ts: "1.1", blocks: help.blocks }, channel: "D1", value: "알림 분석 설정", blockId: row.block_id, ...extra });
+  // [알림 분석 설정]은 Argus 에 묻지 않고 설정 화면을 연다. 다른 사람이나 다른 DM 에서 누르면 열지 않는다.
+  await click();
+  assert.match(f.updates.at(-1).text, /설정할 알림이 아직 없어요/);
+  assert.equal(f.directCalls.length, 0);
+  const before = f.updates.length;
+  await click({ user: "U2" }); await click({ channel: "D2" });
+  assert.doesNotMatch(JSON.stringify([f.updates.slice(before), f.publicPosts.slice(-2)]), /설정할 알림|알림별 AI 자동 분석|확인하고 있어요/);
+});
+
+test("Rule preferences: 미리보기, 받을 곳, 분석 여부, 저장 순서로 보이고 고른 쪽을 표시한다", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  const { click, apply, message } = await setupRule(f, true);
+  const kinds = (msg: any) => msg.blocks.map((b: any) => b.type === "actions" ? b.elements[0].action_id.split(":")[0] : b.type).join(" ");
+  assert.equal(kinds(message), "section divider section alert_delivery section context alert_analysis divider section pending_alert");
+  const analysis = (msg: any) => msg.blocks.find((b: any) => String(b.block_id).startsWith("analysis_text:"));
+  // 질문과 상태는 줄이 나뉘는 mrkdwn, 규칙 이름과 조건은 꾸밈 없는 글이다.
+  assert.equal(analysis(message).text.type, "mrkdwn");
+  assert.match(analysis(message).text.text, /AI 자동 분석.*\n자동 분석 예약: \*꺼짐\*.*\[적용\]을 눌러야/);
+  const scope = message.blocks.find((b: any) => String(b.block_id).startsWith("analysis_scope:"));
+  assert.deepEqual([scope.elements[0].type, scope.elements[0].text], ["plain_text", "대상: 42 · [AI] Slack Pending Pod · demo · Warning: pending_pod > 0 · namespace == 'demo'"]);
+  await click(/^alert_analysis:on:/);
+  const chosen = f.updates.at(-1);
+  assert.match(analysis(chosen).text.text, /자동 분석 예약: \*켜짐\*/);
+  assert.equal(trialButtons(chosen).filter((b: any) => b.action_id.startsWith("alert_analysis:")).map((b: any) => String(b.style)).join("|"), "primary|undefined");
+  await apply();
+  const saved = f.updates.at(-1);
+  assert.match(analysis(saved).text.text, /\n자동 분석: \*켜짐\*\n/);
+  assert.doesNotMatch(JSON.stringify(saved.blocks), /alert_delivery|pending_alert:apply/);
+});
+
+test("DM 자동 분석 답: 긴 답은 블록을 나눠 다 보이고, 링크와 멘션은 만들지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  await f.incoming(dmToggle());
+  const line = "- **원인** — `pending_pod > 0` <!channel> [문서](https://evil.invalid) <https://evil.invalid|여기>";
+  f.answerWith(() => fixtureAnswer({ text: ["### 요약", ...Array(60).fill(line), "```", "oc get pods -n demo", "```"].join("\n") }));
+  await f.incoming(dmPending());
+  const reply = f.updates.at(-1);
+  const body = reply.blocks.slice(1).filter((b: any) => b.type === "section");
+  assert.ok(body.length > 1 && body.length <= 4);
+  for (const b of body) {
+    assert.deepEqual([b.type, b.text.type, b.text.verbatim], ["section", "mrkdwn", true]);
+    assert.ok(b.text.text.length <= 3000);
+    assert.doesNotMatch(b.text.text, /[<>]/);
+  }
+  const shown = body.map((b: any) => b.text.text).join("\n");
+  assert.match(shown, /^\*요약\*\n• \*원인\* — `pending_pod &gt; 0` &lt;!channel&gt; 문서 \(https:\/\/evil\.invalid\)/);
+  assert.equal(shown.split("• *원인*").length - 1, 60);
+  // 명령은 글과 떨어진 코드 블록이다. 안의 글자는 꾸미지 않는다.
+  assert.equal(JSON.stringify(reply.blocks.at(-1)),
+    JSON.stringify({ type: "rich_text", elements: [{ type: "rich_text_preformatted", elements: [{ type: "text", text: "oc get pods -n demo" }] }] }));
+  // 블록 네 개로도 못 담으면 끊긴 명령을 보이지 않고 접는다.
+  f.answerWith(() => fixtureAnswer({ text: Array(400).fill(line).join("\n") }));
+  await f.incoming(scopedAlert(true, 201));
+  const folded = f.updates.at(-1);
+  assert.notEqual(folded, reply);
+  assert.equal(folded.blocks.length, 2);
+  assert.equal(folded.blocks[1].text.type, "plain_text");
+  assert.match(folded.blocks[1].text.text, /답변이 길어/);
+});
+
+test("DM 자동 분석 답: 해결 스크립트는 복사할 코드 블록으로 보이고, 삭제·권한 변경이 든 스크립트는 보이지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  await f.incoming(dmToggle());
+  const fix = "NS=demo\nDEPLOY=web\noc set resources deployment/$DEPLOY -n $NS --requests=cpu=500m\noc rollout status deployment/$DEPLOY -n $NS --timeout=120s";
+  // 답이 닫는 표시 뒤에 글을 붙여 와도 스크립트는 따로 선 블록이다.
+  f.answerWith(() => fixtureAnswer({ text: "**결론** CPU 부족입니다.\n\n### 해결 스크립트\n```bash\n" + fix + "\n```## 재확인 결과\n결론은 같습니다." }));
+  await f.incoming(dmPending());
+  const shown = f.updates.at(-1).blocks;
+  assert.equal(shown.map((b: any) => b.type).join(" "), "context section rich_text section");
+  assert.equal(shown[3].text.text, "*재확인 결과*\n결론은 같습니다.");
+  assert.match(shown[1].text.text, /^\*결론\* CPU 부족입니다\.\n\n\*해결 스크립트\*$/);
+  // 변수는 값으로 풀려, 붙여 넣으면 그대로 실행되는 명령만 남는다.
+  assert.equal(shown[2].elements[0].elements[0].text, "oc set resources deployment/web -n demo --requests=cpu=500m\noc rollout status deployment/web -n demo --timeout=120s");
+  assert.match(f.directCalls.at(-1)!.text, /해결 스크립트.*복사해 그대로 실행/);
+  f.answerWith(() => fixtureAnswer({ text: "원인은 쿼터입니다.\n```bash\noc delete pod web-1 -n demo --force\n```\n끝" }));
+  await f.incoming(scopedAlert(true, 301));
+  const blocked = JSON.stringify(f.updates.at(-1).blocks);
+  assert.doesNotMatch(blocked, /oc delete|rich_text/);
+  assert.match(blocked, /표시하지 않았어요/);
 });

@@ -20,7 +20,7 @@ type Target = Owner & { active: () => boolean } & (PendingPod | { pending?: fals
 type Pending = Target & { token: string; expires: number; eventId?: string };
 type Operation = "apply" | "cancel" | "rollback";
 type Blocked = "login" | "expired" | "later" | "consent";
-type View = { text: string; blocks: unknown[] };
+type View = { text: string; blocks: unknown[]; existing?: boolean; key?: string; createdId?: string; deletedId?: string };
 const notice = (text: string): View => ({ text, blocks: [] });
 const ruleKey = (t: Target) => `${t.pcode}:${title(t)}`;
 const prefix = (t: Target) => t.pending ? "pending_alert" : "cpu_trial";
@@ -58,9 +58,10 @@ export class CpuTrials {
     this.pending.set(key, entry);
     const button = (op: string, label: string) => ({
       type: "button", text: { type: "plain_text", text: label }, action_id: `${prefix(entry)}:${op}:${key}`,
+      ...(op === "apply" ? { style: "primary" } : {}),
     });
     const elements = entry.eventId ? [button("undo", "되돌리기")] : [button("apply", "적용"), button("cancel", "취소")];
-    return { text, blocks: [{ type: "actions", elements }] };
+    return { text, key, blocks: [{ type: "actions", elements }] };
   }
 
   async preview(t: Target, ask: (query: string, attempt: number) => Promise<RunResult>): Promise<View> {
@@ -98,7 +99,11 @@ export class CpuTrials {
         if (plan?.pcodeCount === 0 && plan.action === "create" && plan.targetLabel === title(t)) {
           // 기존 규칙 조회 실패와 중복 모두 0건으로 내려온다. 중복은 절대 다른 이름으로 우회하지 않는다.
           if (plan.summary === `${title(t)} · 0 create / 1 skip / 0 fail`) {
-            return notice(`${t.pcode} 프로젝트에 같은 이름의 규칙이 있어요. 기존 규칙은 바꾸지 않았어요.`);
+            // A duplicate name proves neither enabled state nor condition. Offer a
+            // subscription to the requested signature only, never modify that rule.
+            const existing = !!t.pending && isDeepStrictEqual(result.ruleInput, request(t)) && !("preview" in plan);
+            return { existing, ...notice(`${t.pcode} 프로젝트에 같은 이름의 규칙이 있어요. 기존 규칙은 바꾸지 않았어요.` +
+              (existing ? " 아래 조건과 일치하는 알림이 이 DM에 도착할 때만 분석할 수 있어요." : "")) };
           }
           if (i === 0) continue;
           return notice(`${t.pcode} 프로젝트에서 저장할 대상을 확인하지 못했어요. 같은 이름의 규칙이 있는지, 설정 권한이 있는지 확인해 주세요.`);
@@ -150,14 +155,14 @@ export class CpuTrials {
       if (data?.action !== (op === "apply" ? "create" : "delete") || !Array.isArray(data.succeeded) || data.succeeded.length !== 1 ||
           !(data.failed === null || (Array.isArray(data.failed) && !data.failed.length)) || item?.pcode !== t.pcode ||
           typeof item.eventId !== "string" || !/^[a-zA-Z0-9._:-]{1,128}$/.test(item.eventId)) return unknown;
-      if (op === "rollback") return item.eventId === t.eventId ? notice(`${t.pcode} 프로젝트에서 ${title(t)} 규칙을 삭제했어요. (ID ${item.eventId})`) : unknown;
+      if (op === "rollback") return item.eventId === t.eventId ? { deletedId: item.eventId, ...notice(`${t.pcode} 프로젝트에서 ${title(t)} 규칙을 삭제했어요. (ID ${item.eventId})`) } : unknown;
       const saved = `*${t.pending ? "Pending Pod" : "시험"} 규칙을 저장했어요.*\n${description(t)}\nID ${item.eventId}${t.pending ? "\nSlack 채널 연결과 수신 여부는 별도로 확인하세요." : ""}`;
       const { rollbackToken, rollbackExpiresAt } = data;
       if (!rollbackToken || typeof rollbackToken !== "string" || !Number.isSafeInteger(rollbackExpiresAt) || rollbackExpiresAt <= Date.now()) {
-        return notice(saved + "\n와탭에서 이 ID를 확인해 삭제해 주세요.");
+        return { createdId: item.eventId, ...notice(saved + "\n와탭에서 이 ID를 확인해 삭제해 주세요.") };
       }
-      return this.remember({ ...t, token: rollbackToken, eventId: item.eventId, expires: Math.min(rollbackExpiresAt, Date.now() + 30 * 60_000) },
-        saved + "\n되돌리면 방금 만든 규칙만 삭제해요.");
+      return { createdId: item.eventId, ...this.remember({ ...t, token: rollbackToken, eventId: item.eventId, expires: Math.min(rollbackExpiresAt, Date.now() + 30 * 60_000) },
+        saved + "\n되돌리면 방금 만든 규칙만 삭제해요.") };
     } catch {
       return unknown;
     } finally {

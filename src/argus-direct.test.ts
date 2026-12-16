@@ -220,7 +220,7 @@ test("shortcut: reject incomplete remediation commands at EOF", async () => {
   assert.equal((await askWithStream([part, ["message_stop", { type: "message_stop" }]], "go", true)).text, "oc patch");
 });
 
-async function askWithStream(events: Array<[string, unknown]>, engine?: "go", requireComplete = false) {
+async function askWithStream(events: Array<[string, unknown]>, engine?: "go", requireComplete = false, collectRule = false) {
   const body = events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
   const realFetch = globalThis.fetch;
   const realLog = console.log;
@@ -228,7 +228,7 @@ async function askWithStream(events: Array<[string, unknown]>, engine?: "go", re
   console.log = () => {};
   try {
     return await askWhatapExpertDirect(
-      { url: "https://argus.invalid", apiToken: "", accessToken: "synthetic-access", engine, requireComplete },
+      { url: "https://argus.invalid", apiToken: "", accessToken: "synthetic-access", engine, requireComplete, collectRule },
       { query: "알림 삭제해줘" },
       () => {},
     );
@@ -249,6 +249,8 @@ test("CPU 시험만 Go 엔진을 요청하고, 끝까지 받은 단일 생성 �
   (blocks[0][1] as any).content_block.name = "whatap_bulk_create_event_rule";
   assert.deepEqual((await askWithStream(blocks, "go")).ruleInput, { pcodes: [1234] });
   assert.equal((await askWithStream(blocks)).ruleInput, undefined);
+  assert.deepEqual((await askWithStream([...blocks, ["message_stop", {}]], undefined, false, true)).ruleInput, { pcodes: [1234] });
+  assert.equal((await askWithStream(blocks, undefined, false, true)).ruleInput, undefined);
   assert.equal((await askWithStream([...blocks, ...blocks], "go")).ruleInput, undefined);
   assert.equal((await askWithStream(blocks.slice(0, -1), "go")).ruleInput, undefined);
 });
