@@ -25,6 +25,8 @@ import { ArgusStreamError, describeArgusSubTool, type ArgusDirectConfig } from "
 import { runClaudeWithMcp, type ToolCallEntry } from "./claude-loop.js";
 import { ThreadHistory, dmMainThreadKey, isDmMainThreadKey } from "./conversation.js";
 import { CpuTrials, parseCpuTrial } from "./cpu-alert.js";
+import { deliveryChoice, parsePendingPod, pendingDescription } from "./pending-alert.js";
+import { eventQuery, pendingChecks, selectedEvent } from "./alert-shortcut.js";
 import { runDirectToArgus, type DirectRouteSnap } from "./direct-route.js";
 import { authorizationKind, createBotDmGuard, type ConversationsInfoClient } from "./dm-guard.js";
 import {
@@ -599,9 +601,10 @@ async function main() {
     }
 
     const trial = whatapLogin && params.pcode === undefined ? parseCpuTrial(text) : undefined;
+    const pod = whatapLogin && params.pcode === undefined ? parsePendingPod(text) : undefined;
     const trialDm = isDmMainThreadKey(threadKey) && privateCtx.channel.startsWith("D");
-    if (trial?.percent && !trialDm) {
-      await replyPrivately(privateCtx, "CPU 시험 알림은 스레드가 아닌 봇과의 DM 본문에 보내 주세요.");
+    if ((trial?.percent || pod) && !trialDm) {
+      await replyPrivately(privateCtx, `${pod ? "Pending Pod" : "CPU 시험"} 알림은 스레드가 아닌 봇과의 DM 본문에 보내 주세요.`);
       return;
     }
 
@@ -714,21 +717,23 @@ async function main() {
 
     try {
       if (!history.isActive()) return;
-      if (trial && trialDm && whatapLogin) {
+      const intent = pod ?? trial;
+      if (intent && trialDm && whatapLogin) {
         const login = whatapLogin;
         const ts = placeholderTs;
         if (!ts) {
-          await say({ text: "시험 규칙을 확인할 메시지를 만들지 못했어요. 다시 요청해 주세요." });
+          await say({ text: "알림 규칙을 확인할 메시지를 만들지 못했어요. 다시 요청해 주세요." });
           return false;
         }
-        const { pcode, percent } = trial;
+        const { pcode } = intent;
         const subject = login.store.get(teamId, userId)?.subject;
         const active = () => history.isActive() && isWorkspaceActive(teamId) && !!subject && login.store.get(teamId, userId)?.subject === subject;
         if (!active()) {
           if (history.isActive()) await client.chat.update({ channel, ts, text: "와탭 계정을 확인하지 못했어요. 다시 로그인해 주세요." });
           return false;
         }
-        const view = percent ? await cpuTrials.preview({ teamId, userId, channel, ts, pcode, percent, active }, async (query, attempt) => {
+        const target = pod ?? (trial?.percent ? { pcode, percent: trial.percent } : undefined);
+        const view = target ? await cpuTrials.preview({ teamId, userId, channel, ts, active, ...target }, async (query, attempt) => {
           if (attempt > 0) {
             await client.chat.update({ channel, ts, text: "미리보기를 다시 요청하고 있어요. 아직 규칙을 저장하지 않았어요." }).catch(() => {});
           }
@@ -736,6 +741,9 @@ async function main() {
             if (!active()) throw new Error("WhaTap link changed");
             return runDirectToArgus({ argusDirect: { url: ARGUS_URL, apiToken: "", accessToken, engine: "go", timeouts: { totalMs: 55_000 } } }, query, pcode);
           });
+        }).catch(err => {
+          if (!pod || err instanceof LoginRequiredError) throw err;
+          return { text: `미리보기를 가져오지 못해 규칙을 저장하지 않았습니다.\n요청 조건: ${pendingDescription(pod)}`, blocks: [] as unknown[] };
         }) : {
           text: `${pcode} 프로젝트에서 어떤 작업을 할까요? 시험 규칙은 꺼진 상태로 저장하고 바로 되돌릴 수 있어요.`,
           blocks: optionsToBlocks([
@@ -744,6 +752,12 @@ async function main() {
           ], true),
         };
         if (!active()) return false;
+        if (pod) {
+          const choice = deliveryChoice(pod, login.settings.oauth.issuer, process.env.WHATAP_NOTI_SLACK_CLIENT_ID);
+          view.text += `\n\n${choice.text}`;
+          await client.chat.update({ channel, ts, text: view.text, blocks: withTextSection(view.text, [...(view.blocks ?? []), choice.block]) });
+          return true;
+        }
         await client.chat.update({ channel, ts, text: view.text, blocks: withTextSection(view.text, view.blocks) });
         return true;
       }
@@ -1298,7 +1312,56 @@ async function main() {
     });
   });
 
-  app.action(/^cpu_trial:(apply|cancel|undo):[a-f0-9]{36}$/, async ({ ack, body, action, client }) => {
+  // Explicit selection is not an on-call trigger. No channel history, public reply, OPM or shared credentials.
+  app.shortcut("whatap_alert_analyze", async ({ shortcut, context, ack, respond }) => {
+    const teamId = shortcut.team?.id;
+    const userId = shortcut.user?.id;
+    const login = whatapLogin;
+    const history = teamId ? threadHistory.forWorkspace(teamId) : undefined;
+    const subject = teamId && userId ? login?.store.get(teamId, userId)?.subject : undefined;
+    await ack();
+    if (shortcut.type !== "message_action" || !teamId || !userId || !history?.isActive() || !isWorkspaceActive(teamId) ||
+        (context.teamId && context.teamId !== teamId) || (shortcut.user.team_id && shortcut.user.team_id !== teamId) ||
+        !shortcut.message || !shortcut.channel?.id || (shortcut.message.team && shortcut.message.team !== teamId) ||
+        (shortcut.message.channel && shortcut.message.channel !== shortcut.channel.id)) return;
+    const reply = (text: string) => respond({ response_type: "ephemeral", replace_original: false,
+      text: "WhaTap AI · 알림 분석", blocks: [{ type: "section", text: { type: "plain_text", text, emoji: false } }] });
+    const signIn = "봇 DM에서 login으로 와탭에 로그인한 뒤 알림 메시지에서 다시 시도하세요.";
+    if (!login || !ARGUS_URL || !subject) { await reply(signIn); return; }
+    const active = () => history.isActive() && isWorkspaceActive(teamId) && login.store.get(teamId, userId)?.subject === subject;
+    if (!active()) return;
+    const event = selectedEvent(shortcut.message, shortcut.message_ts, context.botId, login.settings.oauth.issuer);
+    if (!event) {
+      await reply("이 메시지에서 와탭 알림을 확인할 수 없습니다. 프로젝트 코드와 이벤트 시작 시간이 있는 원본 봇 알림을 선택하세요.");
+      return;
+    }
+    await reply(`${event.pcode} 프로젝트 · ${event.start}\n내 와탭 권한으로 이벤트를 확인합니다. 결과는 본인에게만 표시됩니다.`);
+    if (!active()) return;
+    let text = pendingChecks;
+    try {
+      const result = await login.manager.withAccessToken(teamId, userId, accessToken => {
+        if (!active()) throw new Error("WhaTap link changed");
+        return runDirectToArgus({ argusDirect: { url: ARGUS_URL, apiToken: "", accessToken, engine: "go", requireComplete: true, timeouts: { totalMs: 55_000 } } }, eventQuery(event), event.pcode);
+      });
+      if (result.text.trim() && !result.chipActions?.length) {
+        text = `프로젝트 ${event.pcode} · AI 분석 · 자동 조치 없음\n명령은 대상과 변경 내용을 검토한 뒤 직접 실행하세요.\n` +
+          (result.text.length > 2800 ? "답변이 길어 명령을 표시하지 않았습니다. 봇 DM에서 해당 이벤트에 대해 다시 질문하세요." : result.text);
+      }
+    } catch (err) {
+      if (err instanceof LoginRequiredError && history.isActive() && isWorkspaceActive(teamId)) { await reply(signIn); return; }
+    }
+    if (active()) await reply(text);
+  });
+
+  app.action(/^alert_delivery:(open|skip)$/, async ({ ack, body, action, client }) => {
+    await ack();
+    const channel = body.channel?.id;
+    if ("action_id" in action && action.action_id === "alert_delivery:skip" && channel?.startsWith("D")) {
+      await client.chat.postEphemeral({ channel, user: body.user.id, text: "Slack 연결은 변경하지 않습니다. 알림 규칙도 자동 저장되지 않습니다." });
+    }
+  });
+
+  app.action(/^(cpu_trial|pending_alert):(apply|cancel|undo):[a-f0-9]{36}$/, async ({ ack, body, action, client }) => {
     await ack();
     const login = whatapLogin;
     const b = body as { team?: { id?: string }; user?: { id?: string; team_id?: string }; channel?: { id?: string }; message?: { ts?: string; thread_ts?: string } };

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ArgusHttpError, ArgusStreamError, ArgusTimeoutError } from "./argus-direct.js";
 import type { RunResult } from "./claude-loop.js";
+import { pendingDescription, pendingPlanMatches, pendingRequest, pendingTitle, type PendingPod } from "./pending-alert.js";
 
 // 시험임을 명시한 요청만 처리한다. 기존 규칙을 켜거나 바꾸는 요청은 가로채지 않는다.
 export function parseCpuTrial(text: string) {
@@ -15,17 +16,19 @@ export function parseCpuTrial(text: string) {
 }
 
 type Owner = { teamId: string; userId: string; channel: string; ts: string };
-type Target = Owner & { active: () => boolean; pcode: number; percent: number };
+type Target = Owner & { active: () => boolean } & (PendingPod | { pending?: false; pcode: number; percent: number });
 type Pending = Target & { token: string; expires: number; eventId?: string };
 type Operation = "apply" | "cancel" | "rollback";
 type Blocked = "login" | "expired" | "later" | "consent";
 type View = { text: string; blocks: unknown[] };
 const notice = (text: string): View => ({ text, blocks: [] });
-const ruleKey = (t: Target) => `${t.pcode}:${t.percent}`;
-const title = (t: Target) => `Slack CPU ${t.percent}% 시험`;
-const description = (t: Target) => `${t.pcode} 프로젝트 · ${title(t)}\n노드 CPU ${t.percent}% 이상 · Warning · 꺼짐 (알림 발송 안 함)`;
+const ruleKey = (t: Target) => `${t.pcode}:${title(t)}`;
+const prefix = (t: Target) => t.pending ? "pending_alert" : "cpu_trial";
+const title = (t: Target) => t.pending ? pendingTitle(t) : `Slack CPU ${t.percent}% 시험`;
+const description = (t: Target) => t.pending ? pendingDescription(t) : `${t.pcode} 프로젝트 · ${title(t)}\n노드 CPU ${t.percent}% 이상 · Warning · 꺼짐 (알림 발송 안 함)`;
 
 function request(t: Target) {
+  if (t.pending) return pendingRequest(t);
   return { pcodes: [t.pcode], rule: {
     title: title(t), category: "server_base", enabled: false,
     selectString: "oname == 'slack-alert-test-none'", receiver: [] as number[],
@@ -39,6 +42,7 @@ function checkedToken(t: Target, r: RunResult) {
   const a = r.chipActions.find(c => c.type === "applyEventRules")?.payload;
   const b = r.chipActions.find(c => c.type === "cancelEventRules")?.payload;
   if (a?.action !== "create" || a.pcodeCount !== 1 || a.targetLabel !== title(t) || b?.targetLabel !== title(t)) return;
+  if (t.pending && !pendingPlanMatches(t, a)) return;
   if (typeof a.confirmToken === "string" && a.confirmToken && a.confirmToken === b.confirmToken) return a.confirmToken;
 }
 
@@ -53,7 +57,7 @@ export class CpuTrials {
     const key = randomBytes(18).toString("hex");
     this.pending.set(key, entry);
     const button = (op: string, label: string) => ({
-      type: "button", text: { type: "plain_text", text: label }, action_id: `cpu_trial:${op}:${key}`,
+      type: "button", text: { type: "plain_text", text: label }, action_id: `${prefix(entry)}:${op}:${key}`,
     });
     const elements = entry.eventId ? [button("undo", "되돌리기")] : [button("apply", "적용"), button("cancel", "취소")];
     return { text, blocks: [{ type: "actions", elements }] };
@@ -61,10 +65,10 @@ export class CpuTrials {
 
   async preview(t: Target, ask: (query: string, attempt: number) => Promise<RunResult>): Promise<View> {
     const target = ruleKey(t);
-    const conflict = notice("같은 시험 규칙의 요청이 겹쳤어요. 기존 요청의 결과를 확인해 주세요.");
+    const conflict = notice(`같은 ${t.pending ? "Pending" : "시험"} 규칙의 요청이 겹쳤어요. 기존 요청의 결과를 확인해 주세요.`);
     if (this.busy.has(target) || [...this.pending.values()].some(v =>
       v.eventId && ruleKey(v) === target && v.expires > Date.now())) return conflict;
-    const query = `알림 만들어줘. ${t.pcode} 프로젝트 노드 CPU 시험 규칙 하나. 다음 JSON 그대로 메트릭스 규칙 생성 도구를 한 번만 호출해. 필드를 추가하거나 생략하지 마. 미리보기에서 멈춰. ${JSON.stringify(request(t))}`;
+    const query = `알림 만들어줘. ${t.pcode} 프로젝트 ${t.pending ? "Pending Pod" : "노드 CPU 시험"} 규칙 하나. 다음 JSON 그대로 메트릭스 규칙 생성 도구를 한 번만 호출해. 필드를 추가하거나 생략하지 마. 미리보기에서 멈춰. ${JSON.stringify(request(t))}`;
     // 재시도까지 같은 표식을 쓴다. 적용이 끝나 잠금이 풀려도 소진된 미리보기는 되살리지 않는다.
     const marker = { target };
     this.previews.add(marker);
@@ -88,7 +92,7 @@ export class CpuTrials {
         const token = checkedToken(t, result);
         if (token && t.active()) {
           return this.remember({ ...t, token, expires: started + 5 * 60_000 },
-            `*알림 규칙 미리보기*\n${description(t)}\n적용하면 기존 규칙은 그대로 두고 시험 규칙 하나만 새로 저장해요.`);
+            `*알림 규칙 미리보기*\n${description(t)}\n${t.pending ? "[적용]을 누르면 새 규칙 하나가 즉시 활성화됩니다." : "적용하면 기존 규칙은 그대로 두고 시험 규칙 하나만 새로 저장해요."}`);
         }
         const plan = result.chipActions.find(c => c.type === "applyEventRules")?.payload;
         if (plan?.pcodeCount === 0 && plan.action === "create" && plan.targetLabel === title(t)) {
@@ -101,7 +105,7 @@ export class CpuTrials {
         }
         console.info(`[cpu-trial] preview mismatch input=${!!result.ruleInput} actions=${result.chipActions.length} tools=${result.toolCallLog.length}`);
       }
-      return notice("대상 프로젝트와 시험 규칙의 조건을 확인하지 못해 적용 버튼을 만들지 않았어요. 저장한 내용은 없어요.");
+      return notice(`대상 프로젝트와 ${t.pending ? "Pending" : "시험"} 규칙의 조건을 확인하지 못해 적용 버튼을 만들지 않았어요. 저장한 내용은 없어요.`);
     } finally {
       this.previews.delete(marker);
     }
@@ -110,11 +114,11 @@ export class CpuTrials {
   async click(id: string, owner: Owner,
     post: (op: Operation, token: string, active: () => boolean) => Promise<Response | Blocked | undefined>,
   ): Promise<View | Blocked | undefined> {
-    const match = /^cpu_trial:(apply|cancel|undo):([a-f0-9]{36})$/.exec(id);
+    const match = /^(cpu_trial|pending_alert):(apply|cancel|undo):([a-f0-9]{36})$/.exec(id);
     if (!match) return;
-    const [, verb, key] = match;
+    const [, kind, verb, key] = match;
     const t = this.pending.get(key);
-    if (!t || t.teamId !== owner.teamId || t.userId !== owner.userId || t.channel !== owner.channel || t.ts !== owner.ts ||
+    if (!t || kind !== prefix(t) || t.teamId !== owner.teamId || t.userId !== owner.userId || t.channel !== owner.channel || t.ts !== owner.ts ||
         !!t.eventId !== (verb === "undo") || !t.active() || t.expires <= Date.now()) return;
     // 메시지가 달라도 같은 프로젝트와 임계값이면 첫 await 전에 함께 잠근다.
     const target = ruleKey(t);
@@ -147,7 +151,7 @@ export class CpuTrials {
           !(data.failed === null || (Array.isArray(data.failed) && !data.failed.length)) || item?.pcode !== t.pcode ||
           typeof item.eventId !== "string" || !/^[a-zA-Z0-9._:-]{1,128}$/.test(item.eventId)) return unknown;
       if (op === "rollback") return item.eventId === t.eventId ? notice(`${t.pcode} 프로젝트에서 ${title(t)} 규칙을 삭제했어요. (ID ${item.eventId})`) : unknown;
-      const saved = `*시험 규칙을 저장했어요.*\n${description(t)}\nID ${item.eventId}`;
+      const saved = `*${t.pending ? "Pending Pod" : "시험"} 규칙을 저장했어요.*\n${description(t)}\nID ${item.eventId}${t.pending ? "\nSlack 채널 연결과 수신 여부는 별도로 확인하세요." : ""}`;
       const { rollbackToken, rollbackExpiresAt } = data;
       if (!rollbackToken || typeof rollbackToken !== "string" || !Number.isSafeInteger(rollbackExpiresAt) || rollbackExpiresAt <= Date.now()) {
         return notice(saved + "\n와탭에서 이 ID를 확인해 삭제해 주세요.");

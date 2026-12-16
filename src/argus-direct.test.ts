@@ -214,7 +214,13 @@ test("로그인 사용자의 질문에도 추론한 화면(currentUrl)을 싣는
 // ── render_options: argus 가 선택지를 tool_use 블록으로 보낸다 ──────────────
 // 실제 askWhatapExpertDirect 를 돌리고 전송(fetch)만 바꾼다. argus 의 SSE 모양은
 // internal/platform/wire/sse.go (ToolUseBlockStart · ToolInputJsonDelta · ToolBlockStop).
-async function askWithStream(events: Array<[string, unknown]>, engine?: "go") {
+test("shortcut: reject incomplete remediation commands at EOF", async () => {
+  const part: [string, unknown] = ["content_block_delta", { delta: { type: "text_delta", text: "oc patch" } }];
+  await assert.rejects(askWithStream([part], "go", true), /INCOMPLETE_STREAM/);
+  assert.equal((await askWithStream([part, ["message_stop", { type: "message_stop" }]], "go", true)).text, "oc patch");
+});
+
+async function askWithStream(events: Array<[string, unknown]>, engine?: "go", requireComplete = false) {
   const body = events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
   const realFetch = globalThis.fetch;
   const realLog = console.log;
@@ -222,7 +228,7 @@ async function askWithStream(events: Array<[string, unknown]>, engine?: "go") {
   console.log = () => {};
   try {
     return await askWhatapExpertDirect(
-      { url: "https://argus.invalid", apiToken: "", accessToken: "synthetic-access", engine },
+      { url: "https://argus.invalid", apiToken: "", accessToken: "synthetic-access", engine, requireComplete },
       { query: "알림 삭제해줘" },
       () => {},
     );
