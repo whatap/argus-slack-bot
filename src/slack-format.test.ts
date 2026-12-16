@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { splitForSlack, toSlackMrkdwn } from "./slack-format.js";
+import { splitCode, splitForSections, splitForSlack, toPlainMrkdwn, toSlackMrkdwn } from "./slack-format.js";
 
 test("**bold** → *bold*", () => {
   assert.equal(toSlackMrkdwn("**hello**"), "*hello*");
@@ -98,4 +98,35 @@ test("splitForSlack — newline 경계 우선 분할", () => {
   assert.equal(chunks.length, 2);
   assert.equal(chunks[0], a);
   assert.equal(chunks[1], b);
+});
+
+test("toPlainMrkdwn — 굵게·제목·목록은 살리고 링크와 멘션은 글자로 둔다", () => {
+  assert.equal(toPlainMrkdwn("## 원인\n- **CPU** 요청 `8` > 할당 3.5\n* 둘째"), "*원인*\n• *CPU* 요청 `8` &gt; 할당 3.5\n• 둘째");
+  assert.equal(toPlainMrkdwn("[문서](https://a.invalid) <!channel> <https://b.invalid|눌러> A&B"),
+    "문서 (https://a.invalid) &lt;!channel&gt; &lt;https://b.invalid|눌러&gt; A&amp;B");
+});
+
+test("toPlainMrkdwn — 코드 안의 목록 기호와 대괄호는 그대로 둔다", () => {
+  const code = "```\n- name: app\n  args: [a](b)\n---\n```";
+  assert.equal(toPlainMrkdwn(`앞\n\n---\n\n${code}\n\`x[0](y)\``), `앞\n\n${code}\n\`x[0](y)\``);
+});
+
+test("splitForSections — 줄 경계에서 나누고 코드블록은 닫았다가 다시 연다", () => {
+  assert.deepEqual(splitForSections("짧은 답"), ["짧은 답"]);
+  const text = ["설명", "```", ...Array(50).fill("oc get pods -n demo"), "```", "끝"].join("\n");
+  const chunks = splitForSections(text, 300);
+  assert.ok(chunks.length > 1);
+  for (const c of chunks) {
+    assert.ok(c.length <= 300, `chunk ${c.length}`);
+    assert.equal((c.match(/```/g) ?? []).length % 2, 0, "코드블록이 열린 채 끝나지 않는다");
+  }
+  assert.equal(chunks.join("\n").split("oc get pods -n demo").length - 1, 50);
+  assert.ok(splitForSections("가".repeat(700), 300).every(c => c.length <= 300));
+});
+
+test("splitCode — 글과 코드블록을 순서대로 나누고 언어 표시는 뺀다", () => {
+  assert.equal(JSON.stringify(splitCode("결론\n\n```bash\nNS=demo\noc get pods -n $NS\n```\n\n끝\n```\noc get nodes\n```")),
+    JSON.stringify([{ text: "결론" }, { code: "NS=demo\noc get pods -n $NS" }, { text: "끝" }, { code: "oc get nodes" }]));
+  assert.equal(JSON.stringify(splitCode("코드 없음 `a`")), JSON.stringify([{ text: "코드 없음 `a`" }]));
+  assert.equal(JSON.stringify(splitCode("열림\n```bash\noc get pods")), JSON.stringify([{ text: "열림\n```bash\noc get pods" }]));
 });

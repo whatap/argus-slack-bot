@@ -15,7 +15,7 @@
 
 const SLACK_MSG_MAX = 3500;
 
-export function toSlackMrkdwn(md: string): string {
+export function toSlackMrkdwn(md: string, links = true): string {
   let out = md;
 
   // 0) HTML inline tag → mrkdwn. LLM (특히 claude / qwen) 이 강조용으로 markdown
@@ -54,9 +54,69 @@ export function toSlackMrkdwn(md: string): string {
   out = out.replace(/\*\*([^*\n]+)\*\*/g, "*$1*");
 
   // 4) [text](url) → <url|text>. argus 가 자주 쓰는 패턴 (프로젝트 링크 등).
-  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "<$2|$1>");
+  if (links) out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "<$2|$1>");
 
   return out;
+}
+
+/**
+ * 알림 자동 분석 답처럼 남이 쓴 글이 섞일 수 있는 답에 쓴다. 굵게·목록·코드는 살리고 링크와 멘션은 만들지 않는다.
+ * 받는 쪽은 mrkdwn 의 verbatim 을 켜서 주소가 저절로 링크가 되지 않게 한다.
+ */
+export function toPlainMrkdwn(md: string): string {
+  const escaped = md.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  // 목록 기호와 가로줄은 Slack 이 그대로 글자로 보여 준다. 코드 안은 건드리지 않는다.
+  const tidy = escaped
+    .split(/(```[\s\S]*?```|`[^`\n]*`)/)
+    .map((part, i) => (i % 2 === 1 ? part : part
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)")
+      .replace(/^[ \t]*-{3,}[ \t]*$/gm, "")
+      .replace(/^([ \t]*)[-*][ \t]+/gm, "$1• ")))
+    .join("");
+  return toSlackMrkdwn(tidy, false).replace(/\n{3,}/g, "\n\n");
+}
+
+/** 답을 글과 코드블록으로 나눈다. 코드는 글과 떨어진 블록으로 그려 복사하기 쉽게 한다. */
+export function splitCode(md: string): Array<{ text?: string; code?: string }> {
+  const parts: Array<{ text?: string; code?: string }> = [];
+  let last = 0;
+  for (const m of md.matchAll(/^```[^\n]*\n([\s\S]*?)\n?```[ \t]*$/gm)) {
+    const before = md.slice(last, m.index).trim();
+    if (before) parts.push({ text: before });
+    if (m[1].trim()) parts.push({ code: m[1] });
+    last = m.index + m[0].length;
+  }
+  const rest = md.slice(last).trim();
+  if (rest) parts.push({ text: rest });
+  return parts;
+}
+
+/** section 블록 하나에 들어가는 크기로 줄 경계에서 나눈다. 코드블록 안에서 나뉘면 닫고 다시 연다. */
+export function splitForSections(text: string, max = 2800): string[] {
+  const chunks: string[] = [];
+  let current: string[] = [];
+  let size = 0;
+  let fenced = false;
+  const flush = () => {
+    if (!current.length) return;
+    chunks.push(current.join("\n") + (fenced ? "\n```" : ""));
+    current = fenced ? ["```"] : [];
+    size = fenced ? 4 : 0;
+  };
+  for (const raw of text.split("\n")) {
+    // 한 줄이 통째로 넘치면 글자 수로 자른다(표·긴 JSON).
+    for (let line = raw; ; line = line.slice(max - 8)) {
+      const piece = line.slice(0, max - 8);
+      if (size + piece.length + 1 > max - 4) flush();
+      current.push(piece);
+      size += piece.length + 1;
+      if (line.length <= max - 8) break;
+    }
+    if (/^\s*```/.test(raw)) fenced = !fenced;
+  }
+  fenced = false;
+  flush();
+  return chunks;
 }
 
 /** 한 메시지가 너무 길면 SLACK_MSG_MAX 글자씩 분할. 코드블록 경계 고려. */

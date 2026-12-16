@@ -27,6 +27,8 @@ export interface ArgusDirectConfig {
   engine?: "go";
   /** 실행 예시를 보여 줄 때는 잘린 응답을 사용하지 않는다. */
   requireComplete?: boolean;
+  /** 일반 DM의 알림 설정용. 엔진 선택과 무관하며 완료된 응답에서만 사용한다. */
+  collectRule?: boolean;
   /** 기다리는 시간. 없으면 TOTAL_TIMEOUT_MS · IDLE_TIMEOUT_MS. 테스트가 짧게 줄이려고 쓴다. */
   timeouts?: { totalMs?: number; idleMs?: number };
 }
@@ -223,7 +225,7 @@ export async function askWhatapExpertDirect(
     if (!res.body) {
       throw new Error(`argus ${endpoint} returned no body`);
     }
-    return await consumeSSE(res.body, onProgress, alive, cfg.engine === "go", cfg.requireComplete);
+    return await consumeSSE(res.body, onProgress, alive, cfg.engine === "go" || !!cfg.collectRule, cfg.requireComplete, cfg.collectRule);
   } catch (err) {
     // 끊은 쪽이 봇이면 전송 계층의 AbortError 대신 왜 끊었는지를 던진다.
     if (timedOut) throw timedOut;
@@ -241,6 +243,7 @@ async function consumeSSE(
   onChunk: () => void,
   collectRule: boolean,
   requireComplete = false,
+  requireRuleStop = false,
 ): Promise<AskWhatapExpertResult> {
   const reader = body.getReader();
   let stopped = false;
@@ -278,6 +281,7 @@ async function consumeSSE(
       const evt = parseSSEBlock(block);
       if (!evt) continue;
       if (requireComplete && stopped) throw new ArgusStreamError("INCOMPLETE_STREAM", "unexpected event after message_stop");
+      if (requireRuleStop && stopped) invalidRule = true;
 
       if (evt.event === "error") {
         // argus 는 { error: { type, message } } 로 보낸다 (wire/sse.go 의 ErrorEvent). 예전 모양
@@ -361,7 +365,7 @@ async function consumeSSE(
   for (const input of optionInputs.values()) takeOptions(input);
 
   let ruleInput: unknown;
-  if (rule?.done && !invalidRule) {
+  if (rule?.done && !invalidRule && (!requireRuleStop || stopped)) {
     try { ruleInput = JSON.parse(rule.raw); } catch { /* 불완전한 입력은 적용 불가 */ }
   }
   return {

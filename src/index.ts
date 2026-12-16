@@ -25,8 +25,10 @@ import { ArgusStreamError, describeArgusSubTool, type ArgusDirectConfig } from "
 import { runClaudeWithMcp, type ToolCallEntry } from "./claude-loop.js";
 import { ThreadHistory, dmMainThreadKey, isDmMainThreadKey } from "./conversation.js";
 import { CpuTrials, parseCpuTrial } from "./cpu-alert.js";
-import { deliveryChoice, parsePendingPod, pendingDescription } from "./pending-alert.js";
-import { eventQuery, pendingChecks, selectedEvent } from "./alert-shortcut.js";
+import { deliveryChoice, parsePendingPod, pendingDescription, pendingRequest } from "./pending-alert.js";
+import { confirmedMetric, metricScope, replaceControls } from "./alert-preferences.js";
+import { eventQuery, guardScripts, pendingChecks, pendingNamespace, selectedEvent } from "./alert-shortcut.js";
+import { DmPending, pendingControl, pendingTarget } from "./dm-pending.js";
 import { runDirectToArgus, type DirectRouteSnap } from "./direct-route.js";
 import { authorizationKind, createBotDmGuard, type ConversationsInfoClient } from "./dm-guard.js";
 import {
@@ -85,11 +87,11 @@ import {
   createOAuthHttpHandler,
   loginStartUrl,
 } from "./oauth-http.js";
-import { splitForSlack, toSlackMrkdwn } from "./slack-format.js";
+import { splitCode, splitForSections, splitForSlack, toPlainMrkdwn, toSlackMrkdwn } from "./slack-format.js";
 import { SLACK_COMMAND_KINDS, createSlackApp, loadSlackSettings, slashCommandName } from "./slack-app.js";
 import { createSlackFailureHandler } from "./slack-failure-log.js";
 import { createSlackLifecycleHandlers } from "./slack-lifecycle.js";
-import { ACCOUNT_SETUP_GUIDANCE, whatapLoginHelp } from "./onboarding.js";
+import { ACCOUNT_SETUP_GUIDANCE, ANALYSIS_MENU, helpBlocks, whatapLoginHelp } from "./onboarding.js";
 import { TurnQueue } from "./turn-queue.js";
 import { UserTokenStore, maskToken, type UserCreds } from "./user-tokens.js";
 import { WhatapLinkStore } from "./whatap-links.js";
@@ -328,6 +330,8 @@ async function main() {
 
   // 와탭 로그인 모드 — 연결 저장소(암호화 필수) + /oauth/start·/oauth/callback 리스너.
   let whatapLogin: WhatapLoginRuntime | null = null;
+  const dmTarget = pendingTarget(process.env.SLACK_DM_PENDING_TARGET);
+  const dmPending = dmTarget && WHATAP_LOGIN && ARGUS_URL ? new DmPending(dmTarget) : undefined;
   let oauthServer: http.Server | null = null;
   // Single-workspace admission stays closed until auth.test verifies identity.
   let singleWorkspace: { teamId: string; botUserId: string } | undefined;
@@ -335,7 +339,7 @@ async function main() {
     ? installationStore.getBotIdentity(teamId) !== null
     : singleWorkspace?.teamId === teamId;
   if (WHATAP_LOGIN) {
-    const store = new WhatapLinkStore(USER_TOKENS_DB, TOKENS_ENCRYPTION_KEY);
+    const store = new WhatapLinkStore(USER_TOKENS_DB, TOKENS_ENCRYPTION_KEY, (team, user) => dmPending?.disarm(team, user));
     const oauthClient = new WhatapOAuthClient(WHATAP_LOGIN.oauth);
     const pending = new PendingLogins({ isWorkspaceActive });
     whatapLogin = {
@@ -497,6 +501,7 @@ async function main() {
     onWorkspaceDeleted: (teamId) => {
       if (singleWorkspace?.teamId === teamId) singleWorkspace = undefined;
       if (teamId === source?.team) entries.clear();
+      dmPending?.disarm(teamId);
       // 지운 워크스페이스의 당번은 남기지 않는다(다시 설치해도 예전 당번으로 자동 대응하지 않게).
       if (oncall && oncall.owners.deleteTeam(teamId) > 0) oncallLine({ owner: "-", step: "disarmed", by: "uninstall" });
       threadHistory.deleteWorkspace(teamId);
@@ -586,6 +591,13 @@ async function main() {
     }
     const cmd = parseCommand(text, !!whatapLogin);
     if (cmd) {
+      if (whatapLogin && cmd.kind === "help" && isDm && isDmMainThreadKey(threadKey) && privateCtx.channel.startsWith("D")) {
+        // DM 본문의 help 는 할 수 있는 일을 버튼과 함께 보여 준다. 자동 분석 안내는 그 기능을 쓰는 DM 의 주인에게만.
+        const analysisPcode = dmPending?.home(teamId, privateCtx.channel, userId) ? dmPending.target.pcode : undefined;
+        const help = whatapLoginHelp(SLACK_SETTINGS.commandPrefix, analysisPcode);
+        await say({ text: help, blocks: helpBlocks(help, `help${DM_MAIN_BLOCK_SUFFIX}`, analysisPcode !== undefined) });
+        return;
+      }
       if (whatapLogin) {
         await handleWhatapLoginCommand(cmd, whatapLogin, privateCtx);
         return;
@@ -754,8 +766,18 @@ async function main() {
         if (!active()) return false;
         if (pod) {
           const choice = deliveryChoice(pod, login.settings.oauth.issuer, process.env.WHATAP_NOTI_SLACK_CLIENT_ID);
-          view.text += `\n\n${choice.text}`;
-          await client.chat.update({ channel, ts, text: view.text, blocks: withTextSection(view.text, [...(view.blocks ?? []), choice.block]) });
+          const actor = { teamId, userId, channel, ts, subject };
+          const scope = metricScope(pendingRequest(pod));
+          const key = "key" in view && typeof view.key === "string" ? view.key : undefined;
+          const prefs = key ? dmPending?.rules.offer(key, actor, scope)
+            : "existing" in view && view.existing ? dmPending?.rules.existing(actor, scope) : undefined;
+          // 미리보기 → 받을 곳 → 분석 여부 → 저장 순서로 보인다. 저장 버튼은 고를 것들 아래에 둔다.
+          const blocks = withTextSection(view.text, [
+            { type: "divider" }, mrkdwnSection(choice.text), choice.block, ...(prefs ?? []),
+            ...(key ? [{ type: "divider" }, mrkdwnSection(`${SAVE_STEP} 저장한 뒤에는 [되돌리기]로 방금 만든 규칙만 지울 수 있어요.`)] : []),
+            ...(view.blocks ?? []),
+          ]);
+          await client.chat.update({ channel, ts, text: `${view.text}\n\n${choice.text}`, blocks });
           return true;
         }
         await client.chat.update({ channel, ts, text: view.text, blocks: withTextSection(view.text, view.blocks) });
@@ -807,7 +829,7 @@ async function main() {
         const ask = () =>
           whatapLogin
             ? whatapLogin.manager.withAccessToken(teamId, userId, (accessToken) =>
-                askArgus({ ...argusDirect, accessToken }),
+                askArgus({ ...argusDirect, accessToken, collectRule: trialDm }),
               )
             : askArgus(argusDirect);
         try {
@@ -888,10 +910,23 @@ async function main() {
       // argus /v1/event-rules/apply 또는 /cancel 호출.
       // 자동 대응이면 자동으로 실행할 조치안 하나를 버튼에서 뺀다(나머지 버튼은 당번만 누를 수 있다).
       opmPick = params.opmAuto?.pick(result.chipActions ?? []);
+      const metric = whatapLogin && trialDm ? confirmedMetric(result.ruleInput, result.chipActions) : undefined;
+      if (!metric && trialDm && whatapLogin && result.chipActions?.some(c => c.type === "applyEventRules" && c.payload?.action === "create")) {
+        // Shape only: never log tokens, query text or the actual alert rule.
+        const spec = (result.ruleInput as { rule?: Record<string, unknown> } | undefined)?.rule;
+        console.info(`[dm-metric] unbound input=${!!spec} category=${!!spec?.category} meta=${!!spec?.metaId} conditions=${Array.isArray(spec?.conditions) ? spec.conditions.length : 0} actions=${result.chipActions.length}`);
+      }
+      const setup = (key: string): unknown[] => {
+        if (!metric || !whatapLogin) return [];
+        const delivery = deliveryChoice(metric, whatapLogin.settings.oauth.issuer, process.env.WHATAP_NOTI_SLACK_CLIENT_ID);
+        const prefs = placeholderTs && chunks.length === 1 ? dmPending?.rules.offer(key,
+          { teamId, userId, channel, ts: placeholderTs, subject: whatapLogin.store.get(teamId, userId)?.subject }, metric) : undefined;
+        return [mrkdwnSection(delivery.text), delivery.block, ...(prefs ?? [])];
+      };
       const chipBlocks = [
         // 와탭 로그인 모드에서는 확인 토큰을 봇에 두고 버튼은 물어본 사람에게 묶는다(OPM 조치안과 같다).
         ...(whatapLogin || creds?.argusCookie
-          ? chipActionsToBlocks(result.chipActions, whatapLogin ? { owner: { teamId, userId }, store: ruleChips } : undefined)
+          ? chipActionsToBlocks(result.chipActions, whatapLogin ? { owner: { teamId, userId }, store: ruleChips, setup } : undefined)
           : []),
         // OPM 조치는 와탭 로그인 모드에서만 — 누른 사람의 토큰으로 front 를 거쳐 실행한다.
         ...(whatapLogin ? opmChipBlocks(opmPick?.manual ?? result.chipActions ?? [], { teamId, userId }, opmChips) : []),
@@ -1201,6 +1236,25 @@ async function main() {
     });
   });
 
+  // 알림별 자동 분석 설정 화면. DM 에 친 글과 help 의 버튼이 같이 쓴다. 부르는 쪽이 그 DM 의 주인이 보낸 것인지 먼저 확인한다.
+  const showAnalysisMenu = async (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    client: { chat: { postMessage: (args: any) => Promise<{ ts?: string }>; update: (args: any) => Promise<unknown> } },
+    history: ReturnType<ThreadHistory["forWorkspace"]>,
+  ) => {
+    if (!dmPending || !whatapLogin) return;
+    const login = whatapLogin;
+    const { team, channel, owner } = dmPending.target;
+    const subject = login.store.get(team, owner)?.subject;
+    const post = await client.chat.postMessage({ channel, text: "알림별 자동 분석 설정을 확인하고 있어요." });
+    if (!post.ts || !history.isActive() || !isWorkspaceActive(team) || subject !== login.store.get(team, owner)?.subject) return;
+    const choices = dmPending.rules.menu({ teamId: team, userId: owner, channel, ts: post.ts, subject });
+    const text = !subject ? "와탭에 `login` 한 뒤 다시 요청하세요." : choices.length
+      ? "*알림별 AI 자동 분석 설정*\n알림마다 켜고 꺼요. 여기서 저장한 규칙과 이 DM 으로 받은 알림이 나와요."
+      : "설정할 알림이 아직 없어요. 알림 규칙을 저장하거나 이 DM 으로 와탭 메트릭 알림을 받은 뒤 다시 요청하세요.";
+    await client.chat.update({ channel, ts: post.ts, text, blocks: withTextSection(text, choices) });
+  };
+
   app.message(async ({ message, say, client, body, context }) => {
     const m = message as unknown as Record<string, unknown>;
     if (m.channel_type !== "im") {
@@ -1227,6 +1281,63 @@ async function main() {
         { type: "actions", elements: [{ type: "button", action_id: "webhook_alert_analyze", text: { type: "plain_text", text: "분석" }, value: m.ts }] },
       ] });
       notice.thread.buttonTs = posted.ts;
+      return;
+    }
+    // A webhook is never a human DM, even when Slack omits the subtype. No
+    // on-call/OPM, history, interactive blocks or fallback to service credentials.
+    const login = whatapLogin;
+    const machine = m.bot_id != null || m.bot_profile != null || m.app_id != null || m.subtype === "bot_message";
+    const control = !machine && typeof m.text === "string" && pendingControl(m.text);
+    const menu = !machine && typeof m.text === "string" && /^(?:알림|자동)\s*분석\s*설정$/.test(m.text.trim());
+    if (machine || control || menu) {
+      if (!dmPending || !login || !dmPending.matches(m, body, context?.teamId)) return;
+      const { team, channel, owner, pcode } = dmPending.target;
+      if (!isWorkspaceActive(team)) return;
+      const history = threadHistory.forWorkspace(team);
+      if (!history.isActive()) return;
+      if (menu) {
+        if (m.user !== owner || m.subtype !== undefined || m.attachments || m.files) return;
+        await showAnalysisMenu(client, history);
+        return;
+      }
+      if (control) {
+        if (m.user !== owner || m.subtype !== undefined || control.pcode !== pcode || m.attachments || m.files) return;
+        const text = dmPending.control(control.op, Number(m.ts), login.store.get(team, owner)?.subject);
+        if (text) await client.chat.postMessage({ channel, text });
+        return;
+      }
+      const job = dmPending.claim(m, context?.botId, login.settings.oauth.issuer);
+      if (!job) return;
+      const active = () => history.isActive() && isWorkspaceActive(team) && dmPending.current(job.ticket, login.store.get(team, owner)?.subject);
+      if (!active()) return;
+      const fallback = job.pending ? pendingChecks : "와탭에서 원본 이벤트를 확인하지 못했습니다. 이벤트 상세에서 발생 시각과 지표를 확인하세요.";
+      // 분석은 수십 초가 걸린다. 알림을 받았다는 것을 스레드에 먼저 알리고, 끝나면 그 글을 답으로 바꾼다.
+      const waiting = await client.chat.postMessage({ channel, thread_ts: job.ts, text: ":hourglass_flowing_sand: WhaTap AI가 이 알림을 분석하고 있어요…",
+        unfurl_links: false, unfurl_media: false }).catch(() => undefined);
+      // 답을 올리지 않게 됐을 때 안내 글을 남겨 두지 않는다. 워크스페이스가 지워졌으면 Slack 을 부르지 않는다.
+      const settle = async (text: string, blocks?: unknown[]) => {
+        if (!waiting?.ts || !history.isActive() || !isWorkspaceActive(team)) return;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await client.chat.update({ channel, ts: waiting.ts, text, ...(blocks ? { blocks: blocks as any } : {}) }).catch(() => {});
+      };
+      let blocks = [plainSection(fallback)];
+      try {
+        blocks = await analyzeSelected(login, team, owner, job.event, active, fallback, job.namespace);
+      } catch (err) {
+        if (err instanceof LoginRequiredError) {
+          if (active()) dmPending.disarm(team, owner);
+          await settle("와탭 로그인이 필요해 분석하지 못했어요. `login` 한 뒤 자동 분석을 다시 켜 주세요.");
+          return;
+        }
+      }
+      if (!active()) {
+        await settle("자동 분석이 꺼져 답을 올리지 않았어요.");
+        return;
+      }
+      const title = `${pcode} ${job.pending ? "Pending " : ""}자동 분석`;
+      if (waiting?.ts) await settle(title, blocks);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      else await client.chat.postMessage({ channel, thread_ts: job.ts, text: title, blocks: blocks as any, unfurl_links: false, unfurl_media: false });
       return;
     }
     if (m.subtype) return;
@@ -1324,8 +1435,9 @@ async function main() {
         (context.teamId && context.teamId !== teamId) || (shortcut.user.team_id && shortcut.user.team_id !== teamId) ||
         !shortcut.message || !shortcut.channel?.id || (shortcut.message.team && shortcut.message.team !== teamId) ||
         (shortcut.message.channel && shortcut.message.channel !== shortcut.channel.id)) return;
-    const reply = (text: string) => respond({ response_type: "ephemeral", replace_original: false,
-      text: "WhaTap AI · 알림 분석", blocks: [{ type: "section", text: { type: "plain_text", text, emoji: false } }] });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const send = (blocks: unknown[]) => respond({ response_type: "ephemeral", replace_original: false, text: "WhaTap AI · 알림 분석", blocks: blocks as any });
+    const reply = (text: string) => send([plainSection(text)]);
     const signIn = "봇 DM에서 login으로 와탭에 로그인한 뒤 알림 메시지에서 다시 시도하세요.";
     if (!login || !ARGUS_URL || !subject) { await reply(signIn); return; }
     const active = () => history.isActive() && isWorkspaceActive(teamId) && login.store.get(teamId, userId)?.subject === subject;
@@ -1337,27 +1449,39 @@ async function main() {
     }
     await reply(`${event.pcode} 프로젝트 · ${event.start}\n내 와탭 권한으로 이벤트를 확인합니다. 결과는 본인에게만 표시됩니다.`);
     if (!active()) return;
-    let text = pendingChecks;
+    let blocks = [plainSection(pendingChecks)];
     try {
-      const result = await login.manager.withAccessToken(teamId, userId, accessToken => {
-        if (!active()) throw new Error("WhaTap link changed");
-        return runDirectToArgus({ argusDirect: { url: ARGUS_URL, apiToken: "", accessToken, engine: "go", requireComplete: true, timeouts: { totalMs: 55_000 } } }, eventQuery(event), event.pcode);
-      });
-      if (result.text.trim() && !result.chipActions?.length) {
-        text = `프로젝트 ${event.pcode} · AI 분석 · 자동 조치 없음\n명령은 대상과 변경 내용을 검토한 뒤 직접 실행하세요.\n` +
-          (result.text.length > 2800 ? "답변이 길어 명령을 표시하지 않았습니다. 봇 DM에서 해당 이벤트에 대해 다시 질문하세요." : result.text);
-      }
+      blocks = await analyzeSelected(login, teamId, userId, event, active, pendingChecks, pendingNamespace(shortcut.message));
     } catch (err) {
       if (err instanceof LoginRequiredError && history.isActive() && isWorkspaceActive(teamId)) { await reply(signIn); return; }
     }
-    if (active()) await reply(text);
+    if (active()) await send(blocks);
+  });
+
+  app.action(/^alert_analysis:(on|off):[a-zA-Z0-9_-]{16,36}:[0-9]+$/, async ({ ack, body, action, client }) => {
+    await ack();
+    const b = body as { team?: { id?: string }; user?: { id?: string; team_id?: string }; channel?: { id?: string };
+      message?: { ts?: string; thread_ts?: string; blocks?: unknown[]; text?: string } };
+    const teamId = b.team?.id, userId = b.user?.id, channel = b.channel?.id, ts = b.message?.ts;
+    if (!teamId || !userId || !ts || !channel?.startsWith("D") || !isWorkspaceActive(teamId) ||
+        (b.user?.team_id && b.user.team_id !== teamId) || (b.message?.thread_ts && b.message.thread_ts !== ts)) return;
+    const [, op, k, revision] = (action as { action_id: string }).action_id.split(":");
+    const original = b.message?.blocks;
+    const subject = whatapLogin?.store.get(teamId, userId)?.subject;
+    const prefs = original && dmPending?.rules.decide(k, { teamId, userId, channel, ts, subject }, op === "on", Number(revision));
+    if (!original || !prefs) {
+      await client.chat.postEphemeral({ channel, user: userId, text: "이 버튼은 더 이상 사용할 수 없습니다. 봇 DM에서 ‘알림 분석 설정’을 입력하세요." });
+      return;
+    }
+    const blocks = replaceControls(original, k, prefs);
+    await client.chat.update({ channel, ts, text: b.message?.text || "알림별 자동 분석 설정", blocks: blocks as any });
   });
 
   app.action(/^alert_delivery:(open|skip)$/, async ({ ack, body, action, client }) => {
     await ack();
     const channel = body.channel?.id;
     if ("action_id" in action && action.action_id === "alert_delivery:skip" && channel?.startsWith("D")) {
-      await client.chat.postEphemeral({ channel, user: body.user.id, text: "Slack 연결은 변경하지 않습니다. 알림 규칙도 자동 저장되지 않습니다." });
+      await client.chat.postEphemeral({ channel, user: body.user.id, text: "Slack 연결은 그대로 둬요. 알림 규칙은 [적용]을 눌러야 저장돼요." });
     }
   });
 
@@ -1404,6 +1528,12 @@ async function main() {
       await client.chat.postEphemeral({ channel, user: userId, text: "이미 처리했거나 사용할 수 없는 버튼이에요. 계정과 규칙을 확인해 주세요." });
       return;
     }
+    if (id.startsWith("pending_alert:")) {
+      if (view.deletedId) dmPending?.rules.remove(view.deletedId);
+      const options = dmPending?.rules.finish(id.split(":")[2],
+        { teamId, userId, channel, ts, subject: login.store.get(teamId, userId)?.subject }, view.createdId);
+      if (options) view.blocks.push(...options);
+    }
     const blocks = withTextSection(view.text, view.blocks) ?? [];
     // 결과 표시만 재시도한다. 와탭에 같은 쓰기 요청을 다시 보내지 않는다.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1443,12 +1573,13 @@ async function main() {
     const value = String((action as { value?: string }).value ?? "");
     const chipLabel = value && value !== key ? value : "";
     let chipTouched = false;
-    const setChipState = async (status: string | null) => {
+    const setChipState = async (status: string | null, prefs: unknown[] = []) => {
       const original = message?.blocks;
       if (!message?.ts || !Array.isArray(original)) return;
       if (status === null && !chipTouched) return;
-      const blocks = status === null ? original : resolveChipBlocks(original, key, status);
-      if (!blocks) return;
+      const resolved = status === null ? original : resolveChipBlocks(original, key, status);
+      if (!resolved) return;
+      const blocks = status === null ? resolved : replaceControls(resolved, key, prefs);
       chipTouched = status !== null;
       try {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1596,7 +1727,16 @@ async function main() {
 
     // 결과 — 무엇이(버튼의 대상 이름) 어느 프로젝트에 어떻게 됐는지. 버튼 자리는 결과 상태로 바꾼다.
     const result = describeApplyResult(op, bodyJson, chipLabel);
-    await setChipState(`${chipStatus(op, bodyJson)} · ${stamp()}`);
+    let prefs: unknown[] = [];
+    if (dmPending && whatapLogin && loginCtx && message?.ts) {
+      const { teamId } = loginCtx;
+      const { succeeded, failed } = bodyJson;
+      const item = Array.isArray(succeeded) && succeeded.length === 1 ? succeeded[0] : undefined;
+      const id = op === "apply" && bodyJson.action === "create" && (failed === null || (Array.isArray(failed) && !failed.length)) &&
+        item?.pcode === dmPending.target.pcode && typeof item.eventId === "string" && /^[a-zA-Z0-9._:-]{1,128}$/.test(item.eventId) ? item.eventId : undefined;
+      prefs = dmPending.rules.finish(key, { teamId, userId, channel, ts: message.ts, subject: whatapLogin.store.get(teamId, userId)?.subject }, id);
+    }
+    await setChipState(`${chipStatus(op, bodyJson)} · ${stamp()}`, prefs);
     await client.chat.postMessage({
       channel,
       thread_ts: threadTs,
@@ -1753,6 +1893,11 @@ async function main() {
     if (!question) return;
     const threadKey = dmMain ? dmMainThreadKey(channel) : `${channel}:${threadTs}`;
     const chosen = String((action as { action_id?: string }).action_id ?? "").startsWith("choose_option:");
+    // help 의 [알림 분석 설정] 버튼. Argus 에 묻지 않고 설정 화면을 바로 연다.
+    if (dmMain && question.trim() === ANALYSIS_MENU && dmPending?.home(teamId, channel, userId)) {
+      await showAnalysisMenu(client, history);
+      return;
+    }
 
     // 채널에 "<@user> selected: <질문>" 박아 다른 사람들도 맥락 유지.
     await client.chat.postMessage({
@@ -1868,6 +2013,36 @@ async function main() {
 }
 
 // ── 와탭 로그인 모드 ─────────────────────────────────────────
+
+async function analyzeSelected(login: WhatapLoginRuntime, teamId: string, userId: string,
+  event: NonNullable<ReturnType<typeof selectedEvent>>, active: () => boolean, fallback = pendingChecks, namespace?: string): Promise<unknown[]> {
+  const result = await login.manager.withAccessToken(teamId, userId, accessToken => {
+    if (!active()) throw new Error("WhaTap link changed");
+    return runDirectToArgus({ argusDirect: { url: ARGUS_URL, apiToken: "", accessToken, engine: "go", requireComplete: true, timeouts: { totalMs: 55_000 } } }, eventQuery(event, namespace), event.pcode);
+  });
+  if (!result.text.trim() || result.chipActions?.length) return [plainSection(fallback)];
+  const header = { type: "context", elements: [{ type: "mrkdwn",
+    text: `:mag: *WhaTap AI 분석* · 프로젝트 ${event.pcode} · 조회만 했고 자동 조치는 없어요. 명령은 대상과 내용을 확인한 뒤 직접 실행하세요.` }] };
+  // 답은 와탭의 이벤트 내용을 읽고 쓴 글이라 링크와 멘션을 만들지 않는다(toPlainMrkdwn, verbatim).
+  // 길면 블록을 나눠 다 보인다. 그래도 넘치면 중간에 끊긴 명령을 보이지 않도록 통째로 접는다.
+  const sections = (md: string) => splitForSections(toPlainMrkdwn(md)).map(text => ({ type: "section", text: { type: "mrkdwn", text, verbatim: true } }));
+  const body: unknown[] = [];
+  for (const part of splitCode(guardScripts(result.text, namespace))) {
+    // 명령은 글과 떨어진 코드 블록으로 그린다. 긴 글은 Slack 이 접어 보여 주지만 이 블록은 펼치지 않아도 보이고, 안의 글자는 꾸미지 않는다.
+    if (part.code !== undefined && part.code.length <= 2900) {
+      body.push({ type: "rich_text", elements: [{ type: "rich_text_preformatted", elements: [{ type: "text", text: part.code }] }] });
+    } else body.push(...sections(part.code !== undefined ? `\`\`\`\n${part.code}\n\`\`\`` : part.text ?? ""));
+  }
+  if (body.length > 8 || body.filter(b => (b as { type: string }).type === "section").length > 4) {
+    return [header, plainSection("답변이 길어 여기에 다 담지 못했어요. 봇 DM 에서 이 이벤트를 다시 물어보세요.")];
+  }
+  return [header, ...body];
+}
+
+/** 남이 쓴 글이 섞인 안내는 꾸밈 없이 그대로 보인다. */
+function plainSection(text: string): unknown {
+  return { type: "section", text: { type: "plain_text", text, emoji: false } };
+}
 
 interface WhatapLoginRuntime {
   settings: WhatapOAuthSettings;
@@ -2455,7 +2630,7 @@ const EVENT_RULE_CHIP_TYPES = new Set(["applyEventRules", "cancelEventRules"]);
 // 클릭 후 거부하는 것보다 표시 안 하는 게 UX 일관성 ↑ (renderCookieGateHint 참고).
 // 와탭 로그인 모드에선 argus 가 같은 경로에서 사용자 토큰을 받으므로 항상 붙인다. 이때는 bind 를 받아
 // 확인 토큰을 봇 메모리(store)에 두고 action_id 에는 손잡이만 싣는다 — 버튼은 물어본 사람(owner)만 누를 수 있다.
-function chipActionsToBlocks(actions: ChipAction[] | undefined, bind?: { owner: OpmChipOwner; store: OpmChipStore }): unknown[] {
+function chipActionsToBlocks(actions: ChipAction[] | undefined, bind?: { owner: OpmChipOwner; store: OpmChipStore; setup?: (key: string) => unknown[] }): unknown[] {
   if (!actions || actions.length === 0) return [];
 
   // apply / cancel 을 한 row 에 묶어 보기. 같은 confirmToken 끼리.
@@ -2508,9 +2683,19 @@ function chipActionsToBlocks(actions: ChipAction[] | undefined, bind?: { owner: 
         value: String(a.payload?.["targetLabel"] ?? "").slice(0, 150) || key,
       };
     });
+    // 받을 곳과 분석 여부를 먼저 고르고 저장 버튼을 누르게 버튼 줄을 맨 아래에 둔다.
+    const setup = bind?.setup?.(key) ?? [];
+    if (setup.length) blocks.push({ type: "divider" }, ...setup, { type: "divider" }, mrkdwnSection(SAVE_STEP));
     blocks.push({ type: "actions", elements });
   }
   return blocks;
+}
+
+/** 알림을 만드는 답에서 저장 버튼 위에 두는 안내. */
+const SAVE_STEP = "*저장* — 위 선택을 확인하고 [적용]을 누르세요.";
+
+function mrkdwnSection(text: string): unknown {
+  return { type: "section", text: { type: "mrkdwn", text: text.length > 2900 ? text.slice(0, 2897) + "..." : text } };
 }
 
 // withTextSection — text chunk 를 section block 으로 감싸고 chip blocks 를

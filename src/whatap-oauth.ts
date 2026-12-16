@@ -409,7 +409,7 @@ export class WhatapTokenManager {
       expiresAt: tokens.expiresAt,
       scope: tokens.scope ?? link.scope,
     };
-    this.store.save(updated);
+    this.store.save(updated, "refresh");
     return updated.accessToken;
   }
 

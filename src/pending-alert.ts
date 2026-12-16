@@ -30,8 +30,8 @@ export function pendingPlanMatches(t: PendingPod, payload: Record<string, unknow
   const { rule } = pendingRequest(t);
   if (payload.summary !== `${rule.title} · 1 create / 0 skip / 0 fail`) return false;
   if (!("preview" in payload)) return true;
-  const plan = payload.preview as { action?: unknown; items?: unknown; rule?: Record<string, unknown> } | null;
-  if (plan?.action !== "create" || !Array.isArray(plan.items) || plan.items.length !== 1 ||
+  const plan = payload.preview as { action?: unknown; items?: unknown; truncated?: unknown; rule?: Record<string, unknown> } | null;
+  if (plan?.action !== "create" || (plan.truncated !== undefined && plan.truncated !== 0) || !Array.isArray(plan.items) || plan.items.length !== 1 ||
       plan.items[0]?.action !== "create" || plan.items[0].pcode !== t.pcode || !plan.rule) return false;
   const { title, silentMs = 0, conditions, ...rest } = plan.rule;
   if (title !== `[AI] ${rule.title}` && title !== rule.title) return false;
@@ -44,16 +44,17 @@ export function pendingDescription(t: PendingPod) {
   return `${t.pcode} 프로젝트 · ${t.namespace ?? "전체 네임스페이스"} · Warning · 켜짐\n네임스페이스별 Pending 파드 1개 이상이면 발생, 0개가 수집되면 해소합니다. 기존 수신자에게도 발송될 수 있습니다.`;
 }
 
-export function deliveryChoice(t: PendingPod, issuer: string, clientId?: string) {
+export function deliveryChoice(t: { pcode: number }, issuer: string, clientId?: string) {
   const origin = new URL(issuer).origin;
   const config = `${origin}/v2/project/cpm/${t.pcode}/event/config`;
   const direct = clientId && /^\d+\.\d+$/.test(clientId) && origin.startsWith("https://");
   const url = direct ? "https://slack.com/oauth/authorize?" + new URLSearchParams({
     scope: "incoming-webhook", client_id: clientId, redirect_uri: `${origin}/slack/auth`, state: String(t.pcode),
   }) : config;
-  const text = ["*Slack으로 알림을 받겠습니까?*",
-    direct ? "예를 누르면 Slack 승인 화면이 열립니다. 앱 이름과 워크스페이스를 확인하고 채널을 선택하세요." : "예를 누르면 와탭 수신 설정이 열립니다. Slack 추가 후 채널을 선택하고 승인하세요.",
-    `이미 연결했다면 다시 추가하지 마세요. <${config}|수신 설정>에서 Warning과 해소 알림을 확인하세요. 다른 규칙도 전송될 수 있습니다. 채널 연결과 규칙 적용은 별개입니다.`,
+  const text = ["*Slack 수신* — Slack으로 알림을 받겠습니까?",
+    direct ? "[예]를 누르면 Slack 승인 화면에서 받을 채널을 골라요. 이미 연결했다면 [아니요]를 누르세요."
+      : "[예]를 누르면 와탭 수신 설정이 열려요. Slack을 추가하고 채널을 승인하세요. 이미 연결했다면 [아니요]를 누르세요.",
+    `연결은 프로젝트 단위라 이 프로젝트의 다른 알림도 함께 와요. 지금 연결 상태는 <${config}|수신 설정>에서 확인해요.`,
   ].join("\n");
   return { text, block: { type: "actions", elements: [
     { type: "button", action_id: "alert_delivery:open", url, text: { type: "plain_text", text: "예, Slack 연결" } },
