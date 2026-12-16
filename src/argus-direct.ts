@@ -23,8 +23,10 @@ export interface ArgusDirectConfig {
   /** 와탭 로그인 access token. 있으면 front 의 /argus/v1/chat 에 Authorization: Bearer 로만 보낸다
    *  (cookie·X-Argus-Token 을 함께 싣지 않는다). */
   accessToken?: string;
-  /** 시험 규칙을 준비할 때만 생성 도구를 선택하는 엔진을 지정한다. */
+  /** 고정 알림 규칙과 메시지 분석에서 사용할 엔진. */
   engine?: "go";
+  /** 실행 예시를 보여 줄 때는 잘린 응답을 사용하지 않는다. */
+  requireComplete?: boolean;
   /** 기다리는 시간. 없으면 TOTAL_TIMEOUT_MS · IDLE_TIMEOUT_MS. 테스트가 짧게 줄이려고 쓴다. */
   timeouts?: { totalMs?: number; idleMs?: number };
 }
@@ -180,9 +182,9 @@ export async function askWhatapExpertDirect(
       ? { Cookie: cfg.cookie }
       : {};
 
-  // 디버그: query 와 routing 추적. 토큰·cookie 값은 남기지 않는다.
+  // Shortcut queries may contain an event ID and time. Log size, not user or alert content.
   console.log(
-    `[argus-direct/debug] endpoint=${endpoint} auth=${bearer ? "bearer" : cfg.cookie ? "cookie" : "none"} query="${params.query.slice(0, 200)}" pcode=${params.pcode} conv=${params.conversationId || "-"} url=${params.currentUrl || "-"}`,
+    `[argus-direct/debug] endpoint=${endpoint} auth=${bearer ? "bearer" : cfg.cookie ? "cookie" : "none"} queryLength=${params.query.length} pcode=${params.pcode} conv=${params.conversationId || "-"} url=${params.currentUrl || "-"}`,
   );
 
   // 시계는 둘이다. 이벤트가 오는 동안은 기다리고(idle 은 받을 때마다 다시 잰다), 전체 상한은 따로 둔다.
@@ -221,7 +223,7 @@ export async function askWhatapExpertDirect(
     if (!res.body) {
       throw new Error(`argus ${endpoint} returned no body`);
     }
-    return await consumeSSE(res.body, onProgress, alive, cfg.engine === "go");
+    return await consumeSSE(res.body, onProgress, alive, cfg.engine === "go", cfg.requireComplete);
   } catch (err) {
     // 끊은 쪽이 봇이면 전송 계층의 AbortError 대신 왜 끊었는지를 던진다.
     if (timedOut) throw timedOut;
@@ -238,8 +240,10 @@ async function consumeSSE(
   /** 조각을 받을 때마다 부른다 — 조용한 시간을 다시 잰다. */
   onChunk: () => void,
   collectRule: boolean,
+  requireComplete = false,
 ): Promise<AskWhatapExpertResult> {
   const reader = body.getReader();
+  let stopped = false;
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let text = "";
@@ -273,6 +277,7 @@ async function consumeSSE(
       buffer = buffer.slice(sep + 2);
       const evt = parseSSEBlock(block);
       if (!evt) continue;
+      if (requireComplete && stopped) throw new ArgusStreamError("INCOMPLETE_STREAM", "unexpected event after message_stop");
 
       if (evt.event === "error") {
         // argus 는 { error: { type, message } } 로 보낸다 (wire/sse.go 의 ErrorEvent). 예전 모양
@@ -320,6 +325,7 @@ async function consumeSSE(
           takeOptions(input);
         }
       } else if (evt.event === "message_stop") {
+        stopped = true;
         if (typeof evt.data?.conversationId === "string") {
           conversationId = evt.data.conversationId;
         }
@@ -350,6 +356,7 @@ async function consumeSSE(
     }
   }
 
+  if (requireComplete && !stopped) throw new ArgusStreamError("INCOMPLETE_STREAM", "missing message_stop");
   // 블록을 닫는 이벤트 없이 스트림이 끝나도 받은 선택지는 쓴다.
   for (const input of optionInputs.values()) takeOptions(input);
 

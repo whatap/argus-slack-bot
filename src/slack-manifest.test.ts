@@ -13,6 +13,8 @@ test("HTTP manifest matches runtime least scopes and enables only implemented bo
   assert.equal(manifest.features.app_home.home_tab_enabled, false);
   assert.equal(manifest.features.app_home.messages_tab_enabled, true);
   assert.equal(manifest.features.app_home.messages_tab_read_only_enabled, false);
+  assert.deepEqual(manifest.features.shortcuts.map((s: { type: string; callback_id: string }) => [s.type, s.callback_id]),
+    [["message", "whatap_alert_analyze"]]);
   assert.deepEqual(manifest.settings.event_subscriptions.bot_events, ["app_mention", "message.im", "app_uninstalled", "tokens_revoked"]);
   assert.equal(manifest.settings.event_subscriptions.user_events, undefined);
   assert.equal(new URL(manifest.settings.event_subscriptions.request_url).pathname, "/slack/events");
