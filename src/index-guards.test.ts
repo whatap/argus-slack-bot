@@ -89,6 +89,8 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
   const logs: string[] = [];
   // 자동 대응(온콜)의 에스컬레이션·토큰 유지 타이머는 이 시계로 돌린다.
   const oncallClock = fakeClock();
+  // 이용 지표의 시계와 매일 올리는 타이머.
+  const usageClock = fakeClock();
   let oncallOwners: any;
   let errorHandler: Handler | undefined;
   let credsLookups = 0;
@@ -104,6 +106,7 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
   let links!: WhatapLinkStore;
   let installations!: SqliteInstallationStore;
   let history!: ThreadHistory;
+  let usage: any;
   let oauthClient!: WhatapOAuthClient;
   let oauthHandler!: http.RequestListener;
   const closers: (() => void)[] = [];
@@ -155,6 +158,12 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
   modules["./installations.js"] = { SqliteInstallationStore: class extends SqliteInstallationStore {
     constructor(...args: ConstructorParameters<typeof SqliteInstallationStore>) { super(...args); installations = this; closers.push(() => this.close()); }
   } };
+  if (modules["./usage-metrics.js"]) {
+    const real = modules["./usage-metrics.js"];
+    modules["./usage-metrics.js"] = { ...real, usageTimers: usageClock, UsageLog: class extends real.UsageLog {
+      constructor(...args: any[]) { super(...args); usage = this; closers.push(() => this.close()); }
+    } };
+  }
   modules["./conversation.js"] = { ...modules["./conversation.js"], ThreadHistory: class extends ThreadHistory {
     constructor(...args: ConstructorParameters<typeof ThreadHistory>) { super(...args); history = this; closers.push(() => this.close()); }
   } };
@@ -183,7 +192,7 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
   const env = {
     SLACK_TRANSPORT: "http", SLACK_SIGNING_SECRET: "synthetic-signing", SLACK_BOT_TOKEN: "synthetic-bot",
     SLACK_TOKENS_ENCRYPTION_KEY: "synthetic-key", SLACK_USER_TOKENS_DB: ":memory:",
-    SLACK_INSTALLATIONS_DB: ":memory:", SLACK_THREAD_HISTORY_DB: ":memory:", WHATAP_OAUTH_PORT: "3011",
+    SLACK_INSTALLATIONS_DB: ":memory:", SLACK_THREAD_HISTORY_DB: ":memory:", USAGE_METRICS_DB: ":memory:", WHATAP_OAUTH_PORT: "3011",
     // 와탭 로그인 모드에서 봇은 front 의 /argus 만 부른다(로그인 서버와 같은 origin).
     ARGUS_URL: oauth ? "https://issuer.invalid/argus" : "https://argus.invalid", ARGUS_API_TOKEN: "synthetic-common-token",
     WHATAP_API_TOKEN: "synthetic-common-whatap", ARGUS_COOKIE: "JSESSIONID=synthetic-common-cookie",
@@ -253,7 +262,7 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
   };
   return { action, shortcut, message, incoming, mention, slash, slashReplies, commandNames: () => commands.map((entry) => entry.name), uninstall, install, request, client, privatePosts, publicPosts, updates, fetches, pending, links, history, installations, oauthClient,
     warnings, errors, errorHandler: () => errorHandler, directCalls, alertCalls, tokenRequests: () => tokenRequests,
-    logs, oncallClock, oncallOwners: () => oncallOwners,
+    logs, oncallClock, oncallOwners: () => oncallOwners, usage: () => usage, usageClock,
     replyWith: (reply: () => Response) => { fetchReply = reply; },
     answerWith: (reply: (call: number) => any) => { directReply = reply; },
     counts: () => ({ credsLookups, argusCalls, loginCreates, infoCalls }) };
@@ -757,6 +766,9 @@ test("Pending DM: stateful by namespace, Slack consent and apply are separate, n
   assert.equal(f.fetches.length, 1);
   assert.match(f.updates.at(-1).text, /i42/);
   assert.doesNotMatch(f.updates.at(-1).text, /시험|꺼짐|연결했/);
+  // 이용 지표: 요청 한 번과 실제로 저장된 한 번만 센다(다른 사람의 클릭, 두 번째 클릭은 세지 않는다).
+  const today = f.usage().report(f.usage().today());
+  assert.deepEqual([today.counts.rule_request.day, today.counts.rule_saved.day, today.counts.ask.day, today.dau], [1, 1, 0, 1]);
 });
 
 test("Pending DM: no unsafe apply on mismatch or backend error, still offer config", async t => {
@@ -3234,6 +3246,64 @@ test("붙여 넣어 코드로 온 글: 알림 요청, 명령, 분석 설정을 �
   await f.incoming({ ...dmToggle(), text: "`알림 분석 설정`" });
   assert.equal(f.directCalls.length, 3);
   assert.ok(f.publicPosts.length > before);
+});
+
+test("이용 지표: 사람이 쓴 기능만 세고, USAGE_ADMINS 에 있는 사람만 DM 에서 '지표'로 본다", async t => {
+  const f = await fixture(t, true, true, { env: { USAGE_ADMINS: "T1:U1" } }); linkU1(f);
+  await f.message("help");
+  await f.message("내 프로젝트 보여줘");
+  assert.equal(f.directCalls.length, 1);
+  await f.message("지표");
+  // Argus 에 묻지 않고 본인 DM 에만 답했다. help 는 세지 않았다.
+  assert.equal(f.directCalls.length, 1);
+  const report = f.publicPosts.at(-1);
+  assert.match(report.text, /WhaTap AI 이용 지표/);
+  assert.match(report.text, /오늘 지금까지 쓴 사람: 1명/);
+  assert.equal(f.usage().report(f.usage().today()).counts.ask.day, 1);
+  // 앱을 지운 워크스페이스의 기록은 지운다.
+  await f.uninstall("T1");
+  assert.equal(f.usage().reportNow().todaySoFar, 0);
+
+  const g = await fixture(t, true, true, { env: { USAGE_ADMINS: "T1:U2" } }); linkU1(g);
+  await g.message("지표");
+  assert.equal(g.directCalls.length, 1);
+  assert.ok(!g.publicPosts.some((p: any) => /이용 지표/.test(p.text ?? "")));
+});
+
+test("이용 지표: 정한 시각이 지나면 그 전날 지표를 하루 한 번 올리고, 못 올렸으면 다음 차례에 다시 올린다", async t => {
+  const f = await fixture(t, true, true, { env: { USAGE_REPORT_TARGET: "T1:C9", USAGE_REPORT_HOUR: "0" } }); linkU1(f);
+  const timer = f.usageClock.pending().find((p: any) => p.every === 5 * 60_000);
+  assert.ok(timer?.unref, "지표 타이머가 프로세스를 붙잡지 않는다");
+  await f.message("내 프로젝트 보여줘");
+  const reports = () => f.publicPosts.filter((p: any) => p.channel === "C9");
+  await f.usageClock.advance(5 * 60_000);
+  assert.equal(reports().length, 1);
+  assert.match(reports()[0].text, /하루 0명/);
+  await f.usageClock.advance(10 * 60_000);
+  assert.equal(reports().length, 1);
+  // 다음 날 첫 차례는 Slack 오류로 못 올린다. 그다음 차례에 올리고, 그 글에 전날 쓴 1명이 들어 있다.
+  const post = f.client.chat.postMessage;
+  let failOnce = true;
+  f.client.chat.postMessage = async (args: any) => {
+    if (args.channel === "C9" && failOnce) { failOnce = false; throw new Error("slack down"); }
+    return post(args);
+  };
+  await f.usageClock.advance(24 * 3_600_000);
+  assert.equal(failOnce, false);
+  assert.equal(reports().length, 2);
+  assert.match(reports()[1].text, /하루 1명/);
+  assert.ok(f.warnings.some((w: string) => /daily report failed: .*slack down/.test(w)));
+});
+
+test("이용 지표: 자동 분석은 받은 사람을 쓴 사람에 넣지 않고 알림 뒤 답까지 걸린 시간을 남긴다", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  await f.incoming(dmToggle());
+  await f.incoming(dmPending());
+  const today = f.usage().report(f.usage().today());
+  assert.equal(today.counts.auto_analysis.day, 1);
+  assert.equal(today.dau, 0);
+  assert.equal(today.autoReceivers, 1);
+  assert.ok(today.autoMedianMs !== null && today.autoMedianMs >= 0 && today.autoMedianMs < 60_000);
 });
 
 test("help: DM 본문에서는 할 수 있는 일과 버튼을 보이고, 자동 분석 안내와 설정 버튼은 그 DM 의 주인에게만 보인다", async t => {
