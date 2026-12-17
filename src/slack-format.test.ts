@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { splitCode, splitForSections, splitForSlack, toPlainMrkdwn, toSlackMrkdwn } from "./slack-format.js";
+import { plainInput, splitCode, splitForSections, splitForSlack, toPlainMrkdwn, toSlackMrkdwn } from "./slack-format.js";
 
 test("**bold** → *bold*", () => {
   assert.equal(toSlackMrkdwn("**hello**"), "*hello*");
@@ -129,4 +129,17 @@ test("splitCode — 글과 코드블록을 순서대로 나누고 언어 표시�
     JSON.stringify([{ text: "결론" }, { code: "NS=demo\noc get pods -n $NS" }, { text: "끝" }, { code: "oc get nodes" }]));
   assert.equal(JSON.stringify(splitCode("코드 없음 `a`")), JSON.stringify([{ text: "코드 없음 `a`" }]));
   assert.equal(JSON.stringify(splitCode("열림\n```bash\noc get pods")), JSON.stringify([{ text: "열림\n```bash\noc get pods" }]));
+});
+
+test("plainInput — 글 전체를 감싼 코드 표시만 벗긴다", () => {
+  const ask = "3895 프로젝트에 demo 네임스페이스 Pending Pod 알림 설정해줘";
+  for (const wrapped of ["```" + ask + "```", "```" + ask + "```\n", "```\n" + ask + "\n```", "```text\n" + ask + "\n```", "`" + ask + "`", "  " + ask + "\n"]) {
+    assert.equal(plainInput(wrapped), ask, JSON.stringify(wrapped));
+  }
+  assert.equal(plainInput("`도움말`"), "도움말");
+  assert.equal(plainInput("```oc get pods```"), "oc get pods");
+  // 글 일부만 코드이거나 블록이 둘이면 그대로 둔다. 빈 코드도 그대로다.
+  for (const same of ["`web-1` 파드 왜 죽었어?", "이 로그 봐 줘\n```\nERROR\n```", "```a```\n```b```", "``` ```", "`a` 와 `b`", "평범한 질문"]) {
+    assert.equal(plainInput(same), same, same);
+  }
 });

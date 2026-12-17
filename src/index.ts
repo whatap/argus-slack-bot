@@ -87,7 +87,7 @@ import {
   createOAuthHttpHandler,
   loginStartUrl,
 } from "./oauth-http.js";
-import { splitCode, splitForSections, splitForSlack, toPlainMrkdwn, toSlackMrkdwn } from "./slack-format.js";
+import { plainInput, splitCode, splitForSections, splitForSlack, toPlainMrkdwn, toSlackMrkdwn } from "./slack-format.js";
 import { SLACK_COMMAND_KINDS, createSlackApp, loadSlackSettings, slashCommandName } from "./slack-app.js";
 import { createSlackFailureHandler } from "./slack-failure-log.js";
 import { createSlackLifecycleHandlers } from "./slack-lifecycle.js";
@@ -563,7 +563,9 @@ async function main() {
       answered: (pick: OpmPick) => Promise<void>;
     };
   }) => {
-    const { text, userId, teamId, isDm, threadKey, say, client, threadTs } = params;
+    const { userId, teamId, isDm, threadKey, say, client, threadTs } = params;
+    // 붙여 넣은 문장은 코드 표시에 싸여 오기도 한다. 벗긴 글로 명령과 알림 요청을 가리고 Argus 에도 그 글을 보낸다.
+    const text = plainInput(params.text ?? "");
     if (!text) return;
     if (!/^T[A-Z0-9]+$/.test(teamId) || !userId) {
       console.warn("[argus-slack-bot] ignored event without workspace/user identity");
@@ -1214,7 +1216,7 @@ async function main() {
     const channel = event.channel;
     const threadTs = event.thread_ts ?? event.ts;
     const threadKey = `${channel}:${threadTs}`;
-    const cleanText = event.text.replace(/<@[A-Z0-9]+>/g, "").trim();
+    const cleanText = plainInput(event.text.replace(/<@[A-Z0-9]+>/g, ""));
     // 자동 대응 명령은 알림 채널에서만 받는다. Argus 에 묻지 않는다.
     const oncallCommand = oncall ? parseOncallCommand(cleanText) : undefined;
     if (oncall && oncallCommand && body.team_id === oncall.source.team && channel === oncall.source.channel) {
@@ -1287,8 +1289,9 @@ async function main() {
     // on-call/OPM, history, interactive blocks or fallback to service credentials.
     const login = whatapLogin;
     const machine = m.bot_id != null || m.bot_profile != null || m.app_id != null || m.subtype === "bot_message";
-    const control = !machine && typeof m.text === "string" && pendingControl(m.text);
-    const menu = !machine && typeof m.text === "string" && /^(?:알림|자동)\s*분석\s*설정$/.test(m.text.trim());
+    const typed = !machine && typeof m.text === "string" ? plainInput(m.text) : undefined;
+    const control = typed !== undefined && pendingControl(typed);
+    const menu = typed !== undefined && /^(?:알림|자동)\s*분석\s*설정$/.test(typed);
     if (machine || control || menu) {
       if (!dmPending || !login || !dmPending.matches(m, body, context?.teamId)) return;
       const { team, channel, owner, pcode } = dmPending.target;

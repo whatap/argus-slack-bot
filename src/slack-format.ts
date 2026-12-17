@@ -76,6 +76,16 @@ export function toPlainMrkdwn(md: string): string {
   return toSlackMrkdwn(tidy, false).replace(/\n{3,}/g, "\n\n");
 }
 
+/**
+ * 사람이 보낸 글 전체를 감싼 코드 표시를 벗긴다. 안내 카드나 문서에서 문장을 복사해 붙이면 Slack 이 글을
+ * 코드로 보낸다(```글```, `글`). 그대로 두면 명령과 알림 요청을 알아보지 못해 엉뚱한 답이 나간다.
+ */
+export function plainInput(text: string): string {
+  const t = text.trim();
+  const m = /^```(?:[a-z]*\n)?([\s\S]*?)\n?```$/.exec(t) ?? /^`([^`\n]+)`$/.exec(t);
+  return m && !m[1].includes("```") && m[1].trim() ? m[1].trim() : t;
+}
+
 /** 답을 글과 코드블록으로 나눈다. 코드는 글과 떨어진 블록으로 그려 복사하기 쉽게 한다. */
 export function splitCode(md: string): Array<{ text?: string; code?: string }> {
   const parts: Array<{ text?: string; code?: string }> = [];
