@@ -3212,6 +3212,30 @@ test("Rule preferences: existing Pending setup offers exact matching without a n
   assert.equal(f.directCalls.length, 2);
 });
 
+test("붙여 넣어 코드로 온 글: 알림 요청, 명령, 분석 설정을 평소처럼 알아본다", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  f.answerWith(() => podAnswer(f.directCalls.at(-1)!.text));
+  const ask = "42 프로젝트에 demo 네임스페이스 Pending Pod 알림 설정해줘";
+  await f.message(ask);
+  const plain = JSON.stringify(f.updates.at(-1).blocks).replace(/[a-f0-9-]{36}/g, "ID");
+  assert.match(plain, /pending_alert:apply:/);
+  for (const wrapped of ["```" + ask + "```\n", "`" + ask + "`"]) {
+    const shown = f.updates.length;
+    await f.message(wrapped);
+    assert.ok(f.updates.length > shown, wrapped);
+    assert.equal(JSON.stringify(f.updates.at(-1).blocks).replace(/[a-f0-9-]{36}/g, "ID"), plain, wrapped);
+  }
+  // Argus 에는 벗긴 글로 만든 요청만 갔다. 코드 표시가 든 질문은 없다.
+  assert.equal(f.directCalls.length, 3);
+  assert.ok(f.directCalls.every(c => !c.text.includes("`" + ask)));
+  await f.message("```도움말```");
+  assert.match(f.publicPosts.at(-1).text, /할 수 있는 일/);
+  const before = f.publicPosts.length;
+  await f.incoming({ ...dmToggle(), text: "`알림 분석 설정`" });
+  assert.equal(f.directCalls.length, 3);
+  assert.ok(f.publicPosts.length > before);
+});
+
 test("help: DM 본문에서는 할 수 있는 일과 버튼을 보이고, 자동 분석 안내와 설정 버튼은 그 DM 의 주인에게만 보인다", async t => {
   const plain = await fixture(t); linkU1(plain);
   await plain.message("help");
