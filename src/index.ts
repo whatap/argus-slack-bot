@@ -91,6 +91,7 @@ import { plainInput, splitCode, splitForSections, splitForSlack, toPlainMrkdwn, 
 import { SLACK_COMMAND_KINDS, createSlackApp, loadSlackSettings, slashCommandName } from "./slack-app.js";
 import { createSlackFailureHandler } from "./slack-failure-log.js";
 import { createSlackLifecycleHandlers } from "./slack-lifecycle.js";
+import { USAGE_COMMAND, UsageLog, addDays, formatUsageReport, loadUsageSettings, localTime, usageTimers, type UsageKind, type UsageSettings } from "./usage-metrics.js";
 import { ACCOUNT_SETUP_GUIDANCE, ANALYSIS_MENU, helpBlocks, whatapLoginHelp } from "./onboarding.js";
 import { TurnQueue } from "./turn-queue.js";
 import { UserTokenStore, maskToken, type UserCreds } from "./user-tokens.js";
@@ -160,6 +161,8 @@ let WHATAP_LOGIN: WhatapOAuthSettings | null = null;
 let ALERT_TIME_ZONE: string | undefined;
 // 자동 대응(온콜, ONCALL_AUTO=1). 꺼져 있으면(기본) null 이고 지금과 똑같이 동작한다(oncall-auto.ts).
 let ONCALL: OncallSettings | null = null;
+// 이용 지표(usage-metrics.ts). 기본은 켜짐이고 USAGE_METRICS=0 이면 null.
+let USAGE: UsageSettings | null = null;
 try {
   WHATAP_LOGIN = loadWhatapOAuthSettings(process.env);
   if (SLACK_SETTINGS.transport === "http" && IS_MULTI_WORKSPACE && !WHATAP_LOGIN) {
@@ -167,6 +170,7 @@ try {
   }
   ALERT_TIME_ZONE = alertTimeZone(process.env);
   ONCALL = loadOncallSettings(process.env, { whatapLogin: !!WHATAP_LOGIN, alertChannel: !!alertSource(process.env) });
+  USAGE = loadUsageSettings(process.env);
 } catch (err) {
   console.error(`[argus-slack-bot] ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
@@ -332,6 +336,8 @@ async function main() {
   let whatapLogin: WhatapLoginRuntime | null = null;
   const dmTarget = pendingTarget(process.env.SLACK_DM_PENDING_TARGET);
   const dmPending = dmTarget && WHATAP_LOGIN && ARGUS_URL ? new DmPending(dmTarget) : undefined;
+  // 이용 지표(usage-metrics.ts).
+  const usage = USAGE ? new UsageLog(USAGE.db, { now: usageTimers.now, timeZone: USAGE.timeZone }) : null;
   let oauthServer: http.Server | null = null;
   // Single-workspace admission stays closed until auth.test verifies identity.
   let singleWorkspace: { teamId: string; botUserId: string } | undefined;
@@ -505,10 +511,37 @@ async function main() {
       // 지운 워크스페이스의 당번은 남기지 않는다(다시 설치해도 예전 당번으로 자동 대응하지 않게).
       if (oncall && oncall.owners.deleteTeam(teamId) > 0) oncallLine({ owner: "-", step: "disarmed", by: "uninstall" });
       threadHistory.deleteWorkspace(teamId);
+      usage?.forgetTeam(teamId);
     },
   });
   app.event("app_uninstalled", lifecycle.appUninstalled);
   app.event("tokens_revoked", lifecycle.tokensRevoked);
+
+  // 이용 지표: 5분마다 보관 기간이 지난 기록을 지우고, 정한 시각이 지났으면 어제 지표를 USAGE_REPORT_TARGET 에
+  // 올린다. 그날 올렸다는 표시를 DB 에 두어 재시작해도 하루 한 번이다. 못 올렸으면 표시를 거둬 다음에 다시 올린다.
+  if (usage) {
+    const target = USAGE?.report;
+    const tick = async () => {
+      try {
+        usage.purge();
+        if (!target) return;
+        const { day, hour } = localTime(usageTimers.now(), usage.timeZone);
+        if (hour < target.hour || !isWorkspaceActive(target.team) || !usage.claim(day)) return;
+        try {
+          const slack = await slackFor(target.team);
+          await slack.chat.postMessage({ channel: target.channel, text: formatUsageReport(usage.report(addDays(day, -1))) });
+        } catch (err) {
+          usage.release(day);
+          console.warn(`[usage] daily report failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      } catch (err) {
+        console.warn(`[usage] tick failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
+    // tick 은 오류를 모두 잡으므로 돌려준 약속이 거절되지 않는다.
+    const timer = usageTimers.setInterval(() => tick(), 5 * 60_000) as { unref?: () => unknown } | undefined;
+    timer?.unref?.();
+  }
 
   // 메시지 핸들러 — app_mention / DM 둘 다.
   // client = event 컨텍스트의 워크스페이스별 WebClient (multi-workspace 에선
@@ -562,6 +595,8 @@ async function main() {
       pick: (chips: ChipAction[]) => OpmPick;
       answered: (pick: OpmPick) => Promise<void>;
     };
+    /** 이용 지표에 남길 기능. 없으면 질문(ask) 또는 알림 규칙 요청(rule_request). */
+    usageKind?: UsageKind;
   }) => {
     const { userId, teamId, isDm, threadKey, say, client, threadTs } = params;
     // 붙여 넣은 문장은 코드 표시에 싸여 오기도 한다. 벗긴 글로 명령과 알림 요청을 가리고 Argus 에도 그 글을 보낸다.
@@ -589,6 +624,11 @@ async function main() {
     // Argus 에도 묻지 않는다 — 보낸 사람에게만 어디서 쓰는지 알린다.
     if (oncall && parseOncallCommand(text)) {
       await replyPrivately(privateCtx, ":information_source: 자동 대응 명령은 알림 채널에서 저를 멘션해 보내 주세요.");
+      return;
+    }
+    // 이용 지표는 USAGE_ADMINS 에 적은 사람에게만, 본인에게만 보인다. 다른 사람이 보낸 `지표` 는 평소 질문으로 간다.
+    if (usage && USAGE?.admins.has(`${teamId}:${userId}`) && USAGE_COMMAND.test(text)) {
+      await replyPrivately(privateCtx, formatUsageReport(usage.reportNow()));
       return;
     }
     const cmd = parseCommand(text, !!whatapLogin);
@@ -723,6 +763,7 @@ async function main() {
     // 두 턴이 동시에 만지지 않게(turn-queue.ts). DM 스레드는 이어받을 본문 대화와 같은 줄에 선다.
     const leaveTurn = await turns.enter(convKeyOf(params.inheritFrom ?? threadKey));
     const t0 = Date.now();
+    usage?.record(teamId, userId, params.usageKind ?? ((pod ?? trial) && trialDm && whatapLogin ? "rule_request" : "ask"));
     // argus 가 모르는 대화라 새 대화로 다시 물었는지. 앞 내용이 빠진 답이라는 것을 답변에 알린다.
     let startedOver = false;
     // 자동 대응: 버튼에서 뺀 자동 실행 조치안과 나머지. 답을 다 올렸을 때만(answered) 그 조치를 실행한다.
@@ -1341,6 +1382,8 @@ async function main() {
       if (waiting?.ts) await settle(title, blocks);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       else await client.chat.postMessage({ channel, thread_ts: job.ts, text: title, blocks: blocks as any, unfurl_links: false, unfurl_media: false });
+      // 알림이 Slack 에 온 때(그 글의 ts)부터 답을 올린 때까지. 둘 다 Slack 쪽 시각이다.
+      usage?.record(team, owner, "auto_analysis", usageTimers.now() - Number(job.ts) * 1000);
       return;
     }
     if (m.subtype) return;
@@ -1408,6 +1451,7 @@ async function main() {
     await handle({
       text: incidentPrompt(entry.alert),
       pcode: Number(entry.alert.project),
+      usageKind: "alert_analysis",
       userId,
       teamId: team,
       isDm: false,
@@ -1451,6 +1495,7 @@ async function main() {
       return;
     }
     await reply(`${event.pcode} 프로젝트 · ${event.start}\n내 와탭 권한으로 이벤트를 확인합니다. 결과는 본인에게만 표시됩니다.`);
+    usage?.record(teamId, userId, "alert_analysis");
     if (!active()) return;
     let blocks = [plainSection(pendingChecks)];
     try {
@@ -1477,6 +1522,7 @@ async function main() {
       return;
     }
     const blocks = replaceControls(original, k, prefs);
+    usage?.record(teamId, userId, "analysis_setting");
     await client.chat.update({ channel, ts, text: b.message?.text || "알림별 자동 분석 설정", blocks: blocks as any });
   });
 
@@ -1531,6 +1577,8 @@ async function main() {
       await client.chat.postEphemeral({ channel, user: userId, text: "이미 처리했거나 사용할 수 없는 버튼이에요. 계정과 규칙을 확인해 주세요." });
       return;
     }
+    if (view.createdId) usage?.record(teamId, userId, "rule_saved");
+    if (view.deletedId) usage?.record(teamId, userId, "rule_undone");
     if (id.startsWith("pending_alert:")) {
       if (view.deletedId) dmPending?.rules.remove(view.deletedId);
       const options = dmPending?.rules.finish(id.split(":")[2],
@@ -1730,6 +1778,10 @@ async function main() {
 
     // 결과 — 무엇이(버튼의 대상 이름) 어느 프로젝트에 어떻게 됐는지. 버튼 자리는 결과 상태로 바꾼다.
     const result = describeApplyResult(op, bodyJson, chipLabel);
+    const clickTeam = (body as { team?: { id?: string } }).team?.id;
+    if (op === "apply" && clickTeam && userId && Array.isArray(bodyJson.succeeded) && bodyJson.succeeded.length > 0) {
+      usage?.record(clickTeam, userId, "rule_saved");
+    }
     let prefs: unknown[] = [];
     if (dmPending && whatapLogin && loginCtx && message?.ts) {
       const { teamId } = loginCtx;

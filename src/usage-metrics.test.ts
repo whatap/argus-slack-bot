@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import Database from "better-sqlite3";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  USAGE_COMMAND,
+  USAGE_RETENTION_DAYS,
+  UsageLog,
+  addDays,
+  formatUsageReport,
+  loadUsageSettings,
+  localTime,
+} from "./usage-metrics.js";
+
+// 2026-12-17 12:00 KST
+const NOON = Date.UTC(2026, 11, 17, 3, 0, 0);
+const DAY = 86_400_000;
+
+function clock(start = NOON) {
+  let now = start;
+  return { now: () => now, set: (ms: number) => { now = ms; }, days: (n: number) => { now += n * DAY; } };
+}
+
+test("localTime: 호스트가 아니라 정한 시간대로 날짜와 시를 센다", () => {
+  assert.deepEqual(localTime(Date.UTC(2026, 11, 16, 15, 30), "Asia/Seoul"), { day: "2026-12-17", hour: 0 });
+  assert.deepEqual(localTime(Date.UTC(2026, 11, 16, 15, 30), "UTC"), { day: "2026-12-16", hour: 15 });
+  assert.equal(addDays("2026-12-31", 1), "2027-01-01");
+  assert.equal(addDays("2027-03-01", -1), "2027-02-28");
+});
+
+test("record: Slack 사용자 ID 를 남기지 않고 같은 사람은 같은 가명이 된다", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "nested", "usage.sqlite");
+  const c = clock();
+  const log = new UsageLog(path, { now: c.now, timeZone: "Asia/Seoul" });
+  log.record("T1", "U1", "ask");
+  log.record("T1", "U1", "ask");
+  log.record("T2", "U1", "ask");
+  // 모르는 종류와 빈 값은 남기지 않는다.
+  log.record("T1", "", "ask");
+  log.record("T1", "U2", "bogus" as never);
+  const actor = log.actor("T1", "U1");
+  log.close();
+
+  const db = new Database(path, { readonly: true });
+  t.after(() => db.close());
+  const rows = db.prepare("SELECT * FROM usage_events").all() as { actor: string; team: string; day: string }[];
+  assert.equal(rows.length, 3);
+  assert.ok(!JSON.stringify(rows).includes("U1"));
+  assert.equal(rows[0].actor, rows[1].actor);
+  assert.notEqual(rows[0].actor, rows[2].actor);
+  assert.equal(rows[0].day, "2026-12-17");
+
+  // 다시 열어도 같은 비밀값으로 같은 가명을 만든다.
+  const again = new UsageLog(path, { now: c.now, timeZone: "Asia/Seoul" });
+  assert.equal(again.actor("T1", "U1"), actor);
+  again.close();
+});
+
+test("report: 하루·7일·30일 사용자, DAU/MAU, 다시 쓴 사람, 처음 쓴 사람을 센다", () => {
+  const c = clock(NOON - 20 * DAY);
+  const log = new UsageLog(":memory:", { now: c.now, timeZone: "Asia/Seoul" });
+  // 20일 전: A, B. 10일 전(그 전 7일 창): A, C. 3일 전: A, D. 어제(12-16): A 질문 두 번, E 규칙 저장.
+  log.record("T1", "A", "ask"); log.record("T1", "B", "ask");
+  c.days(10); log.record("T1", "A", "ask"); log.record("T2", "C", "alert_analysis");
+  c.days(7); log.record("T1", "A", "rule_request"); log.record("T1", "D", "ask");
+  c.days(2); log.record("T1", "A", "ask"); log.record("T1", "A", "ask"); log.record("T1", "E", "rule_saved");
+  // 자동 분석만 받은 F 는 쓴 사람이 아니다.
+  log.record("T1", "F", "auto_analysis", 24_000); log.record("T1", "F", "auto_analysis", 30_000); log.record("T1", "F", "auto_analysis", 18_000);
+  c.days(1); // 오늘 12-17
+  log.record("T1", "G", "ask");
+
+  const r = log.report();
+  assert.equal(r.day, "2026-12-16");
+  assert.equal(r.dau, 2); // A, E
+  assert.equal(r.wau, 3); // A, D, E
+  assert.equal(r.prevWau, 2); // A, C (12-03~12-09)
+  assert.equal(r.returned, 1); // A
+  assert.equal(r.mau, 5); // A, B, C, D, E
+  // 데이터가 20일치(11-27~12-16)라 30이 아니라 20으로 나눈다: (A,B)+(A,C)+(A,D)+(A,E) = 8
+  assert.equal(r.avgDau, 8 / 20);
+  assert.equal(r.newDay, 1); // E
+  assert.equal(r.newWeek, 2); // D, E
+  assert.deepEqual(r.counts.ask, { day: 2, week: 3 });
+  assert.deepEqual(r.counts.rule_saved, { day: 1, week: 1 });
+  assert.deepEqual(r.counts.auto_analysis, { day: 3, week: 3 });
+  assert.equal(r.autoReceivers, 1);
+  assert.equal(r.autoMedianMs, 24_000);
+  assert.equal(r.workspaces, 1); // 최근 7일은 T1 만
+
+  const now = log.reportNow();
+  assert.equal(now.todaySoFar, 1);
+  assert.equal(now.dau, 2);
+  log.close();
+});
+
+test("forgetTeam·purge: 앱을 지운 워크스페이스와 보관 기간이 지난 기록을 지운다", () => {
+  const c = clock(NOON - (USAGE_RETENTION_DAYS + 1) * DAY);
+  const log = new UsageLog(":memory:", { now: c.now, timeZone: "Asia/Seoul" });
+  log.record("T1", "A", "ask");
+  c.set(NOON - 2 * DAY);
+  log.record("T1", "A", "ask"); log.record("T2", "B", "ask");
+  c.set(NOON);
+  assert.equal(log.purge(), 1);
+  assert.equal(log.forgetTeam("T2"), 1);
+  const r = log.report();
+  assert.equal(r.mau, 1);
+  assert.equal(r.workspaces, 1);
+  log.close();
+});
+
+test("claim: 하루에 한 번만 올리고, 못 올렸으면 돌려놓는다", () => {
+  const log = new UsageLog(":memory:", { now: () => NOON, timeZone: "Asia/Seoul" });
+  assert.equal(log.claim("2026-12-17"), true);
+  assert.equal(log.claim("2026-12-17"), false);
+  log.release("2026-12-17");
+  assert.equal(log.claim("2026-12-17"), true);
+  log.close();
+});
+
+test("loadUsageSettings: 기본은 켜짐, 틀린 값이면 시작하지 않는다", () => {
+  assert.deepEqual(loadUsageSettings({}), { db: "data/usage.sqlite", timeZone: "Asia/Seoul", report: undefined, admins: new Set() });
+  // 따로 정하지 않으면 사용자 토큰 DB 옆에 둔다(운영은 작업 폴더가 배포마다 바뀐다).
+  assert.equal(loadUsageSettings({ SLACK_USER_TOKENS_DB: "/data/whatap/plugin/argus-slack-bot/data/user_tokens.sqlite" })?.db,
+    "/data/whatap/plugin/argus-slack-bot/data/usage.sqlite");
+  assert.equal(loadUsageSettings({ SLACK_USER_TOKENS_DB: ":memory:" })?.db, ":memory:");
+  assert.equal(loadUsageSettings({ USAGE_METRICS: "0", USAGE_REPORT_TARGET: "nonsense" }), null);
+  const s = loadUsageSettings({ USAGE_METRICS_DB: "/data/u.sqlite", USAGE_REPORT_TARGET: "T1:C2", USAGE_REPORT_HOUR: "10", USAGE_ADMINS: "T1:U1, T1:U2", USAGE_TIME_ZONE: "UTC" });
+  assert.deepEqual(s, { db: "/data/u.sqlite", timeZone: "UTC", report: { team: "T1", channel: "C2", hour: 10 }, admins: new Set(["T1:U1", "T1:U2"]) });
+  assert.equal(loadUsageSettings({ USAGE_REPORT_TARGET: "T1:D9" })?.report?.hour, 9);
+  for (const env of [
+    { USAGE_METRICS: "yes" },
+    { USAGE_TIME_ZONE: "Mars/Base" },
+    { USAGE_REPORT_TARGET: "C2" },
+    { USAGE_REPORT_TARGET: "T1:C2", USAGE_REPORT_HOUR: "24" },
+    { USAGE_ADMINS: "U1" },
+  ]) {
+    assert.throws(() => loadUsageSettings(env), Error, JSON.stringify(env));
+  }
+});
+
+test("formatUsageReport: 숫자와 뜻을 같이 적고, 비율은 분모가 0 이면 '-'", () => {
+  const c = clock(NOON - DAY);
+  const log = new UsageLog(":memory:", { now: c.now, timeZone: "Asia/Seoul" });
+  log.record("T1", "A", "ask");
+  log.record("T1", "F", "auto_analysis", 75_000);
+  c.days(1);
+  const text = formatUsageReport(log.report());
+  assert.match(text, /12월 16일\(수\)까지/);
+  assert.match(text, /하루 1명 · 7일 1명\(그 전 7일 0명\) · 30일 1명/);
+  assert.match(text, /DAU\/MAU: 그날 100% · 30일 평균 100%/);
+  assert.match(text, /그 전 7일에 쓴 0명 가운데 0명\(-\)/);
+  assert.match(text, /질문 1 \/ 1/);
+  assert.match(text, /자동 분석: 1 \/ 1건 · 받은 사람 7일 1명 · 알림 뒤 답까지 중앙값 1분 15초/);
+  assert.ok(!text.includes("오늘 지금까지"));
+  assert.match(formatUsageReport(log.reportNow()), /오늘 지금까지 쓴 사람: 0명/);
+  const empty = new UsageLog(":memory:", { now: () => NOON, timeZone: "Asia/Seoul" });
+  const none = formatUsageReport(empty.report());
+  assert.match(none, /DAU\/MAU: 그날 - · 30일 평균 -/);
+  assert.ok(!none.includes("중앙값"));
+  log.close(); empty.close();
+});
+
+test("USAGE_COMMAND: 지표 요청 글", () => {
+  for (const s of ["지표", "이용 지표", "사용지표"]) assert.match(s, USAGE_COMMAND);
+  for (const s of ["지표 보여줘", "CPU 지표", "지표?"]) assert.doesNotMatch(s, USAGE_COMMAND);
+});
