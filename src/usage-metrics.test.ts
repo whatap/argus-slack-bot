@@ -114,6 +114,45 @@ test("forgetTeam·purge: 앱을 지운 워크스페이스와 보관 기간이 �
   log.close();
 });
 
+test("purge: 기록한 시각부터 180일이 지난 것만 지우고 같은 날의 더 늦은 기록은 남긴다", (t) => {
+  const c = clock(NOON);
+  const log = new UsageLog(":memory:", { now: c.now, timeZone: "Asia/Seoul" });
+  t.after(() => log.close());
+  const day = log.today();
+  log.record("T1", "A", "ask");
+  assert.equal(log.claim(day), true);
+  c.set(NOON + 1);
+  log.record("T2", "B", "ask");
+
+  const expiry = NOON + 180 * DAY;
+  c.set(expiry - 1);
+  assert.equal(log.purge(), 0);
+  assert.equal(log.claim(day), false);
+  c.set(expiry);
+  assert.equal(log.purge(), 1);
+  assert.equal(log.claim(day), true);
+  assert.equal(log.forgetTeam("T1"), 0);
+  assert.equal(log.forgetTeam("T2"), 1);
+});
+
+test("보관 기간 중 봇이 멈춰 있어도 다시 열 때 만료된 이용 기록을 먼저 지운다", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-expiry-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "usage.sqlite");
+  const c = clock(NOON);
+  const log = new UsageLog(path, { now: c.now, timeZone: "Asia/Seoul" });
+  log.record("T1", "A", "ask");
+  c.days(1);
+  log.record("T2", "B", "ask");
+  log.close();
+
+  c.set(NOON + 180 * DAY + 1);
+  const reopened = new UsageLog(path, { now: c.now, timeZone: "UTC" });
+  t.after(() => reopened.close());
+  assert.equal(reopened.forgetTeam("T1"), 0);
+  assert.equal(reopened.forgetTeam("T2"), 1);
+});
+
 test("claim: 하루에 한 번만 올리고, 못 올렸으면 돌려놓는다", () => {
   const log = new UsageLog(":memory:", { now: () => NOON, timeZone: "Asia/Seoul" });
   assert.equal(log.claim("2026-12-17"), true);

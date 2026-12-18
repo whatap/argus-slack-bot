@@ -2,12 +2,13 @@
 //
 // Privacy Policy + Terms of Service 페이지 HTML — Slack App Directory submit
 // 시 필수. landing.ts 와 같은 흰 바탕·파랑 링크 색을 쓴다.
-// 시연/PoC 단계의 합리적 minimum draft — 정식 출시 전 법무 검토 권장.
 
-const LAST_UPDATED = "2026-12-17";
+const PRIVACY_UPDATED = "2026-12-18";
+const TERMS_UPDATED = "2026-12-14";
+const SUPPORT_UPDATED = "2026-12-14";
 const SUPPORT_EMAIL = "support@whatap.io";
 
-function legalShell(title: string, body: string): string {
+function legalShell(title: string, updated: string, body: string): string {
   return `<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -54,7 +55,7 @@ function legalShell(title: string, body: string): string {
   <div class="container">
     <header>
       <h1>${title}</h1>
-      <div class="last-updated">최종 업데이트 / Last updated: ${LAST_UPDATED}</div>
+      <div class="last-updated">최종 업데이트 / Last updated: ${updated}</div>
     </header>
     ${body}
     <div class="footer">
@@ -69,7 +70,7 @@ function legalShell(title: string, body: string): string {
 }
 
 export function supportPageHtml(): string {
-  return legalShell("지원", `
+  return legalShell("지원", SUPPORT_UPDATED, `
     <p>설치, 계정 연결 및 데이터 열람·삭제 문의는 <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> 로 보내 주세요. 문의를 위해 별도 계정을 만들 필요는 없습니다.</p>
     <p>워크스페이스 이름, 발생 시각, 오류 문구를 알려 주세요. 비밀번호, 토큰, 로그인 링크는 보내지 마세요.</p>
     <h2>처음 사용하기</h2>
@@ -80,7 +81,6 @@ export function supportPageHtml(): string {
 
 export function privacyPageHtml(): string {
   const body = `
-    <p><strong>운영 공개 전 검토 초안:</strong> 아래는 와탭 OAuth 모드의 처리 방식입니다. 개인정보 보호 검토를 마친 뒤 공개해야 합니다.</p>
     <p><strong>WhaTap AI Slack App</strong> ("서비스") 는 WhaTap Labs Inc. 가 제공하는 Slack 봇 통합입니다. 본 정책은 사용자가 본 서비스를 사용할 때 수집·처리되는 데이터를 설명합니다.</p>
 
     <h2>1. 수집 데이터</h2>
@@ -161,7 +161,7 @@ export function privacyPageHtml(): string {
       <li>WhaTap: <a href="https://whatap.io">https://whatap.io</a></li>
     </ul>
   `;
-  return legalShell("Privacy Policy", body);
+  return legalShell("Privacy Policy", PRIVACY_UPDATED, body);
 }
 
 export function termsPageHtml(): string {
@@ -209,5 +209,5 @@ export function termsPageHtml(): string {
       <li>WhaTap: <a href="https://whatap.io">https://whatap.io</a></li>
     </ul>
   `;
-  return legalShell("Terms of Service", body);
+  return legalShell("Terms of Service", TERMS_UPDATED, body);
 }

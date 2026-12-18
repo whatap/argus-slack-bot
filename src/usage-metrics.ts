@@ -124,9 +124,12 @@ export class UsageLog {
         at INTEGER NOT NULL, day TEXT NOT NULL, team TEXT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, ms INTEGER
       );
       CREATE INDEX IF NOT EXISTS usage_events_day ON usage_events(day);
+      CREATE INDEX IF NOT EXISTS usage_events_at ON usage_events(at);
       CREATE TABLE IF NOT EXISTS usage_meta (k TEXT PRIMARY KEY, v BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS usage_reports (day TEXT PRIMARY KEY, at INTEGER NOT NULL);
     `);
+    // 서버가 멈춘 사이 만료된 기록은 첫 집계 전에 지운다.
+    this.purge();
     const row = this.db.prepare("SELECT v FROM usage_meta WHERE k = 'salt'").get() as { v: Buffer } | undefined;
     if (row) {
       this.salt = row.v;
@@ -165,9 +168,10 @@ export class UsageLog {
 
   /** 보관 기간이 지난 기록을 지운다. */
   purge(): number {
-    const cutoff = addDays(this.today(), -USAGE_RETENTION_DAYS);
-    this.db.prepare("DELETE FROM usage_reports WHERE day < ?").run(cutoff);
-    return this.db.prepare("DELETE FROM usage_events WHERE day < ?").run(cutoff).changes;
+    // 집계 날짜가 아니라 기록한 시각으로 계산해야 다음 자정까지 더 보관하지 않는다.
+    const cutoff = this.now() - USAGE_RETENTION_DAYS * 86_400_000;
+    this.db.prepare("DELETE FROM usage_reports WHERE at <= ?").run(cutoff);
+    return this.db.prepare("DELETE FROM usage_events WHERE at <= ?").run(cutoff).changes;
   }
 
   /** 그날 지표를 올릴 차례를 잡는다. 이미 올렸으면(재시작 뒤에도) false. */

@@ -33,16 +33,16 @@ test("public landing labels its sample conversation and ships no internal sample
   assert.doesNotMatch(html, /<script\b[^>]*\bsrc=|<link\b[^>]*stylesheet|@import|fonts\.googleapis/);
 });
 
-test("privacy draft documents OAuth tokens and separates local deletion from upstream retention", () => {
+test("privacy page documents OAuth tokens and separates local deletion from upstream retention", () => {
   const html = privacyPageHtml();
   assert.match(html, /refresh token/);
-  assert.match(html, /초안/);
+  assert.doesNotMatch(html, /초안|개인정보 보호 검토를 마친 뒤 공개/);
   assert.match(html, /WhaTap AI 서버.*보관/);
   assert.doesNotMatch(html, /register &lt;token&gt;|cookie &lt;JSESSIONID/);
   assert.match(termsPageHtml(), /정확성/);
 });
 
-test("privacy page states the Argus LLM providers, region, training use and retention, and its draft notice lists only open items", () => {
+test("privacy page states the Argus LLM providers, region, training use and retention", () => {
   const html = privacyPageHtml();
   // Argus 운영 담당 답(11-27): Anthropic 또는 OpenAI, 처리 지역 미국, 학습 사용 안 함. Argus 서버 보관 기간은 아래 따로 검사한다.
   assert.match(html, /Anthropic 또는 OpenAI/);
@@ -53,10 +53,6 @@ test("privacy page states the Argus LLM providers, region, training use and rete
   // 정해진 값은 "확정 후 명시" 문구에서 뺀다.
   assert.doesNotMatch(html, /실제 제공자, 모델, 데이터 보관 정책과 저장 지역/);
   assert.doesNotMatch(html, /운영 LLM 제공자·모델·저장 지역/);
-  // 초안 안내에는 아직 끝나지 않은 일(개인정보 보호 검토)만 남긴다. 백업 보관 기간은 정해졌다.
-  const notice = html.match(/<strong>운영 공개 전 검토 초안:<\/strong>([^<]*)<\/p>/)?.[1] ?? "";
-  assert.match(notice, /개인정보 보호 검토/);
-  assert.doesNotMatch(notice, /백업 보관 기간|LLM 제공자 쪽 보관 기간|삭제 요청 처리/);
   // 대화 기록은 백업하지 않는다(deploy/backup.sh).
   assert.match(html, /대화 기록은 백업하지 않/);
 });
@@ -141,6 +137,5 @@ test("public legal pages list only the company support address, never a personal
   for (const html of [supportPageHtml(), termsPageHtml()]) assert.deepEqual(addressesIn(html), ["support@whatap.io"]);
   // 방침에는 국외로 이전받는 자의 연락처(각 사 개인정보처리방침에 공개된 주소)만 더 들어간다.
   assert.deepEqual(addressesIn(privacyPageHtml()), ["dsar@openai.com", "privacy@anthropic.com", "support@whatap.io"]);
-  // 지원 창구는 정해졌다. 개인정보처리방침 초안 안내에는 아직 정해지지 않은 항목만 남긴다.
   assert.doesNotMatch(privacyPageHtml(), /지원 창구를 확정/);
 });
