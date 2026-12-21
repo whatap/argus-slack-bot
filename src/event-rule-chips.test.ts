@@ -5,7 +5,7 @@ import { chipStatus, describeApplyFailures, describeApplyResult, describeEventRu
 
 test("scope 부족은 다시 로그인해 허락하라는 안내와 로그인 링크 신호", () => {
   const view = describeApplyFailures([
-    { pcode: 38, reason: "the user has not granted this app permission for this action; log in again and allow it (/open/api/v2/event/metrics/create)" },
+    { pcode: 42, reason: "the user has not granted this app permission for this action; log in again and allow it (/open/api/v2/event/metrics/create)" },
   ]);
   assert.equal(view.needsConsent, true);
   assert.match(view.text, /WhaTap 설정 변경/);
@@ -21,7 +21,7 @@ test("front 의 403 insufficient_scope 만 '허락이 모자람'으로 읽는다
 
 test("프로젝트 권한 부족은 관리자에게 요청하라는 안내, 로그인 링크는 보내지 않는다", () => {
   const view = describeApplyFailures([
-    { pcode: 38, reason: 'front bearer 403 /open/api/v2/event/metrics/create: {"code":403,"msg":"FTno permission to change alert settings of this project"}' },
+    { pcode: 42, reason: 'front bearer 403 /open/api/v2/event/metrics/create: {"code":403,"msg":"FTno permission to change alert settings of this project"}' },
   ]);
   assert.equal(view.needsConsent, false);
   assert.match(view.text, /경고 알림 설정 권한/);
@@ -29,7 +29,7 @@ test("프로젝트 권한 부족은 관리자에게 요청하라는 안내, 로�
 
 test("사용자 토큰으로 아직 못 하는 기능은 화면에서 하라고 안내", () => {
   const view = describeApplyFailures([
-    { pcode: 38, reason: "this WhaTap feature needs a browser session and is not available with a user OAuth token" },
+    { pcode: 42, reason: "this WhaTap feature needs a browser session and is not available with a user OAuth token" },
   ]);
   assert.equal(view.needsConsent, false);
   assert.match(view.text, /와탭 화면/);
@@ -48,7 +48,7 @@ test("와탭 데이터 서버에 닿지 못한 실패는 원문 대신 확인 �
     "yard event envelope parse: unexpected end of JSON input",
     'front bearer 502 /open/api/v2/event/metrics/delete: {"code":502,"msg":"FTno response from the WhaTap data server (yard); the change may not have been applied"}',
   ]) {
-    const view = describeApplyFailures([{ pcode: 3396, reason }]);
+    const view = describeApplyFailures([{ pcode: 4321, reason }]);
     assert.equal(view.needsConsent, false);
     assert.match(view.text, /와탭 데이터 서버에 연결하지 못해/);
     assert.doesNotMatch(view.text, /envelope|JSON/);
@@ -65,7 +65,7 @@ test("와탭 서버가 제때 답하지 않은 실패도 원문(내부 주소·G
     'Post "http://front.internal:8080/open/api/v2/event/metrics/create": EOF',
     "context deadline exceeded",
   ]) {
-    const view = describeApplyFailures([{ pcode: 3396, reason }]);
+    const view = describeApplyFailures([{ pcode: 4321, reason }]);
     assert.equal(view.needsConsent, false);
     assert.match(view.text, /반영됐는지 확실하지 않으니/, reason);
     assert.doesNotMatch(view.text, /http|localhost|internal|deadline|dial tcp|EOF/, reason);
@@ -99,7 +99,7 @@ const createPayload = {
       conditions: [{ level: "Warning", rule: "cpuTotal > 80", enabled: true }],
     },
     items: [
-      { pcode: 3396, action: "create", newEventId: "e1" },
+      { pcode: 4321, action: "create", newEventId: "e1" },
       { pcode: 8, action: "skip", reason: "duplicate: 같은 category+title 룰 이미 존재" },
     ],
     simulation: { estimatedTotalPerHour: 2.5, confidence: "low" },
@@ -114,7 +114,7 @@ test("미리보기: 생성할 규칙·조건·상태·대상을 버튼 위에 �
   assert.match(text, /Warning `cpuTotal &gt; 80`/, "mrkdwn 에서 > 는 엔티티로 바꾼다");
   assert.match(text, /켜짐 · 상태 유지 · 무음 5분/);
   assert.match(text, /메시지: CPU &lt;cpu&gt; 초과 &amp; 경고/);
-  assert.match(text, /pcode 3396: 새로 생성/);
+  assert.match(text, /pcode 4321: 새로 생성/);
   assert.match(text, /pcode 8: 건너뜀 — duplicate/);
   assert.match(text, /시간당 약 2\.5건/);
   assert.match(text, /:warning: 샘플 평균/);
@@ -125,7 +125,7 @@ test("미리보기: 꺼진 규칙은 눈에 띄게 — 모델이 지어낸 임�
     action: "create",
     rule: { title: "[AI] 임시 확인용 알림", category: "server_base", enabled: false, silentMs: 0,
       conditions: [{ level: "Info", rule: "cpu > 100", enabled: true }] },
-    items: [{ pcode: 3396, action: "create" }],
+    items: [{ pcode: 4321, action: "create" }],
   } })!;
   assert.match(text, /\*꺼짐\* \(만들어져도 알림이 울리지 않아요\)/);
   assert.match(text, /무음 없음/);
@@ -134,10 +134,10 @@ test("미리보기: 꺼진 규칙은 눈에 띄게 — 모델이 지어낸 임�
 
 test("미리보기: 삭제는 지울 규칙 이름, 수정은 바뀌는 값", () => {
   const del = renderRulePreview({ preview: { action: "delete", items: [
-    { pcode: 3396, action: "delete", matchedRule: { eventId: "e1", title: "[AI] 임시 확인용 알림" } },
+    { pcode: 4321, action: "delete", matchedRule: { eventId: "e1", title: "[AI] 임시 확인용 알림" } },
   ] } })!;
   assert.match(del, /알림 규칙 삭제/);
-  assert.match(del, /pcode 3396: \*\[AI\] 임시 확인용 알림\* 삭제/);
+  assert.match(del, /pcode 4321: \*\[AI\] 임시 확인용 알림\* 삭제/);
   const upd = renderRulePreview({ preview: { action: "update", items: [
     { pcode: 8, action: "update", matchedRule: { title: "Server CPU" },
       diff: { conditions: { before: ["Warning cpu>90"], after: ["Critical cpu>95"] }, enabled: { before: false, after: true }, silent: { before: 0, after: 600000 } } },
@@ -161,8 +161,8 @@ test("미리보기: preview 가 없으면(구버전 argus) 그리지 않고, 많
 
 test("결과: 무엇을 어느 프로젝트에 어떻게 했는지 쓴다", () => {
   assert.match(
-    describeApplyResult("apply", { action: "create", succeeded: [{ pcode: 3396 }], failed: [], elapsedMs: 300 }, "CPU 80% 초과 알림").text,
-    /:white_check_mark: \*CPU 80% 초과 알림\* — pcode 3396에 생성했어요 \(0\.3초\)/,
+    describeApplyResult("apply", { action: "create", succeeded: [{ pcode: 4321 }], failed: [], elapsedMs: 300 }, "CPU 80% 초과 알림").text,
+    /:white_check_mark: \*CPU 80% 초과 알림\* — pcode 4321에 생성했어요 \(0\.3초\)/,
   );
   assert.match(
     describeApplyResult("apply", { action: "delete", succeeded: [{ pcode: 1 }, { pcode: 2 }], failed: [] }, "x").text,

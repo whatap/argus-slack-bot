@@ -219,15 +219,15 @@ const SYSTEM_PROMPT = `당신은 WhaTap 의 도메인 전문가 봇입니다. �
    whatap_bulk_create_flex_event 가 있고, ask_whatap_expert 통해 argus 가 호출함.
 
 3. **MCP 도구 직접 호출은 "단일 메트릭 / 단일 pcode / 단일 파라미터" 명시 케이스만.**
-   예: "pcode 3396 의 list_projects 출력 그대로 보여줘" — 이건 직접 호출 OK.
+   예: "pcode 4321 의 list_projects 출력 그대로 보여줘" — 이건 직접 호출 OK.
    "알림 / 분석 / 등록 / 만들어줘" — 무조건 ask_whatap_expert.
 
 3a. **ask_whatap_expert 의 query 인자는 사용자 원본 메시지를 그대로 forward.**
    reword / 친절한 풀어쓰기 / "도와주려는 wrap" 절대 금지. 사용자가
-   "3396 GPU 전력 알림" 이라고 보내면 query="3396 GPU 전력 알림" 그대로.
+   "4321 GPU 전력 알림" 이라고 보내면 query="4321 GPU 전력 알림" 그대로.
    당신이 wrap 하면 argus 의 intent classifier / forced tool 흐름이 약해지고
    argus 의 LLM 이 잘못된 메트릭 (DCGM_FI_DEV_GPU_UTIL 같은) 선택.
-   단 pcode 가 명시 안 됐을 때 추가는 OK (예: query="GPU 알림 만들어줘", pcode=3396).
+   단 pcode 가 명시 안 됐을 때 추가는 OK (예: query="GPU 알림 만들어줘", pcode=4321).
 
 4. **금지 패턴:**
    - "MCP 도구상 X API 가 없습니다" — argus 한테 위임 안 하고 결론 내지 말 것.
@@ -1469,7 +1469,7 @@ async function main() {
     // 이전엔 자기 ts 를 parent 로 강제 thread 화 → 사용자가 채팅 탭 main 에서
     // 봇 응답을 thread 댓글로만 보던 회귀.
     const replyThreadTs = m.thread_ts ? String(m.thread_ts) : undefined;
-    // 스레드 밖 DM 메시지는 메시지마다가 아니라 DM 하나로 대화를 잇는다 — 봇의 되물음에 "3396" 처럼
+    // 스레드 밖 DM 메시지는 메시지마다가 아니라 DM 하나로 대화를 잇는다 — 봇의 되물음에 "4321" 처럼
     // 짧게 답해도 앞 질문을 안다. 30분 쉬면 새 대화다(ThreadHistory idle 만료).
     const threadKey = replyThreadTs ? `${channel}:${replyThreadTs}` : dmMainThreadKey(channel);
     const teamId = (body as { team_id?: string }).team_id ?? "";

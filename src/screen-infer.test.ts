@@ -6,40 +6,40 @@ import { test } from "node:test";
 import { inferCurrentUrl, namedPcode } from "./screen-infer.js";
 
 test("gpu 트렌드 + pcode 명시 → gpu/trend URL", () => {
-  const r = inferCurrentUrl("k8s-gpu (3396 프로젝트) gpu 트렌드 맵 기준 비용 최적화");
+  const r = inferCurrentUrl("k8s-gpu (4321 프로젝트) gpu 트렌드 맵 기준 비용 최적화");
   assert.ok(r);
   assert.equal(r.product, "cpm");
   assert.equal(r.key, "gpu/trend");
-  assert.equal(r.pcode, 3396);
-  assert.equal(r.currentUrl, "/v2/project/cpm/3396/gpu/trend");
+  assert.equal(r.pcode, 4321);
+  assert.equal(r.currentUrl, "/v2/project/cpm/4321/gpu/trend");
 });
 
 test("gpu/trend slash 형식도 매칭", () => {
-  const r = inferCurrentUrl("pcode 3396 의 gpu/trend 화면 분석");
+  const r = inferCurrentUrl("pcode 4321 의 gpu/trend 화면 분석");
   assert.ok(r);
   assert.equal(r.key, "gpu/trend");
 });
 
 test("영어 'gpu trend' 매칭", () => {
-  const r = inferCurrentUrl("show me GPU trend for project 3396");
+  const r = inferCurrentUrl("show me GPU trend for project 4321");
   assert.ok(r);
   assert.equal(r.key, "gpu/trend");
 });
 
 test("gpu 워크로드 매칭", () => {
-  const r = inferCurrentUrl("프로젝트 3396 gpu 워크로드 분포");
+  const r = inferCurrentUrl("프로젝트 4321 gpu 워크로드 분포");
   assert.ok(r);
   assert.equal(r.key, "gpu/workload");
 });
 
 test("gpu 대시보드 매칭", () => {
-  const r = inferCurrentUrl("3396 gpu 대시보드 보여줘");
+  const r = inferCurrentUrl("4321 gpu 대시보드 보여줘");
   assert.ok(r);
   assert.equal(r.key, "gpu/dashboard");
 });
 
 test("컨테이너 맵 매칭", () => {
-  const r = inferCurrentUrl("pcode 3396 컨테이너 맵");
+  const r = inferCurrentUrl("pcode 4321 컨테이너 맵");
   assert.ok(r);
   assert.equal(r.key, "containerMap");
 });
@@ -50,7 +50,7 @@ test("pcode 없으면 undefined — 잘못된 화면 매칭 방지", () => {
 });
 
 test("화면 keyword 없으면 undefined — pcode 만으로는 매칭 X", () => {
-  const r = inferCurrentUrl("프로젝트 3396 상태");
+  const r = inferCurrentUrl("프로젝트 4321 상태");
   assert.equal(r, undefined);
 });
 
@@ -61,21 +61,21 @@ test("pcode=0 같은 잘못된 값 거부", () => {
 
 test("우선순위: workload > dashboard (둘 다 매칭 가능한 키워드)", () => {
   // "gpu 워크로드" 가 "gpu 대시보드" 보다 위 — 워크로드가 매칭되어야
-  const r = inferCurrentUrl("3396 gpu 워크로드 대시보드 비교");
+  const r = inferCurrentUrl("4321 gpu 워크로드 대시보드 비교");
   assert.ok(r);
   assert.equal(r.key, "gpu/workload");
 });
 
-test("pcode 다양한 형식 모두 매칭 — '(3396 프로젝트)' 패턴", () => {
-  const r = inferCurrentUrl("k8s-gpu (3396 프로젝트) gpu 트렌드");
+test("pcode 다양한 형식 모두 매칭 — '(4321 프로젝트)' 패턴", () => {
+  const r = inferCurrentUrl("k8s-gpu (4321 프로젝트) gpu 트렌드");
   assert.ok(r);
-  assert.equal(r.pcode, 3396);
+  assert.equal(r.pcode, 4321);
 });
 
-test("pcode 'pcode=3396' 형식 매칭", () => {
-  const r = inferCurrentUrl("pcode=3396 gpu 트렌드 알려줘");
+test("pcode 'pcode=4321' 형식 매칭", () => {
+  const r = inferCurrentUrl("pcode=4321 gpu 트렌드 알려줘");
   assert.ok(r);
-  assert.equal(r.pcode, 3396);
+  assert.equal(r.pcode, 4321);
 });
 
 test("pcode 6자리 (예: 100000) 도 매칭", () => {
@@ -87,20 +87,20 @@ test("pcode 6자리 (예: 100000) 도 매칭", () => {
 // namedPcode — 화면 낱말 없이 글이 프로젝트 번호 하나를 분명히 댄 경우만 그 번호.
 
 test("namedPcode: 화면 낱말 없이 번호만 댄 알림 요청도 그 프로젝트", () => {
-  assert.equal(namedPcode("3396 프로젝트에 알림 설정해보고싶어 cpu 알림"), 3396);
+  assert.equal(namedPcode("4321 프로젝트에 알림 설정해보고싶어 cpu 알림"), 4321);
 });
 
 test("namedPcode: 번호를 대는 여러 형식", () => {
-  assert.equal(namedPcode("프로젝트 3396 상태"), 3396);
-  assert.equal(namedPcode("프로젝트 번호 3396 알림 규칙 보여줘"), 3396);
-  assert.equal(namedPcode("pcode=3396 노드 CPU 알림"), 3396);
-  assert.equal(namedPcode("3396번 프로젝트 알림"), 3396);
-  assert.equal(namedPcode("show alert rules for project 3396"), 3396);
-  assert.equal(namedPcode("K8s-GPU(3396) 에 Node CPU 95% 이상 Warning 미리보기"), 3396);
+  assert.equal(namedPcode("프로젝트 4321 상태"), 4321);
+  assert.equal(namedPcode("프로젝트 번호 4321 알림 규칙 보여줘"), 4321);
+  assert.equal(namedPcode("pcode=4321 노드 CPU 알림"), 4321);
+  assert.equal(namedPcode("4321번 프로젝트 알림"), 4321);
+  assert.equal(namedPcode("show alert rules for project 4321"), 4321);
+  assert.equal(namedPcode("K8s-GPU(4321) 에 Node CPU 95% 이상 Warning 미리보기"), 4321);
 });
 
 test("namedPcode: 같은 번호를 두 번 대도 그 번호", () => {
-  assert.equal(namedPcode("3396 프로젝트 알림, pcode 3396 기준으로"), 3396);
+  assert.equal(namedPcode("4321 프로젝트 알림, pcode 4321 기준으로"), 4321);
 });
 
 test("namedPcode: 번호를 대지 않은 글은 넘기지 않는다", () => {
@@ -116,11 +116,11 @@ test("namedPcode: 번호를 대지 않은 글은 넘기지 않는다", () => {
 });
 
 test("namedPcode: 서로 다른 번호가 둘이면 넘기지 않는다 (비교 질문을 한 프로젝트로 묶지 않는다)", () => {
-  assert.equal(namedPcode("프로젝트 3396 과 프로젝트 1845 알림 비교"), undefined);
-  assert.equal(namedPcode("3396 프로젝트랑 1845 비교해줘"), undefined);
+  assert.equal(namedPcode("프로젝트 4321 과 프로젝트 8765 알림 비교"), undefined);
+  assert.equal(namedPcode("4321 프로젝트랑 8765 비교해줘"), undefined);
 });
 
 test("namedPcode: 다른 큰 수가 섞이면 넘기지 않는다 (번호인지 값인지 가리지 않는다)", () => {
-  assert.equal(namedPcode("프로젝트 3396 응답 1000ms 넘는 트랜잭션"), undefined);
-  assert.equal(namedPcode("3396 프로젝트 2026년 12월 알림 이력"), undefined);
+  assert.equal(namedPcode("프로젝트 4321 응답 1000ms 넘는 트랜잭션"), undefined);
+  assert.equal(namedPcode("4321 프로젝트 2026년 12월 알림 이력"), undefined);
 });
