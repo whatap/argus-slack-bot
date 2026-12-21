@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import {
   USAGE_COMMAND,
+  USAGE_FORGET_COMMAND,
   USAGE_RETENTION_DAYS,
   UsageLog,
   addDays,
@@ -32,7 +33,7 @@ test("localTime: 호스트가 아니라 정한 시간대로 날짜와 시를 센
   assert.equal(addDays("2027-03-01", -1), "2027-02-28");
 });
 
-test("record: Slack 사용자 ID 를 남기지 않고 같은 사람은 같은 가명이 된다", (t) => {
+test("record: Slack 사용자 ID 를 남기지 않고 같은 사람은 같은 식별값이 된다", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "usage-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "nested", "usage.sqlite");
@@ -56,7 +57,7 @@ test("record: Slack 사용자 ID 를 남기지 않고 같은 사람은 같은 �
   assert.notEqual(rows[0].actor, rows[2].actor);
   assert.equal(rows[0].day, "2026-12-17");
 
-  // 다시 열어도 같은 비밀값으로 같은 가명을 만든다.
+  // 다시 열어도 같은 비밀값으로 같은 식별값을 만든다.
   const again = new UsageLog(path, { now: c.now, timeZone: "Asia/Seoul" });
   assert.equal(again.actor("T1", "U1"), actor);
   again.close();
@@ -201,6 +202,8 @@ test("formatUsageReport: 숫자와 뜻을 같이 적고, 비율은 분모가 0 �
   const empty = new UsageLog(":memory:", { now: () => NOON, timeZone: "Asia/Seoul" });
   const none = formatUsageReport(empty.report());
   assert.match(none, /DAU\/MAU: 그날 - · 30일 평균 -/);
+  // 식별값을 만드는 비밀값이 같은 DB 에 있어 가명정보가 아니다. 글에도 가명이라고 쓰지 않는다.
+  assert.doesNotMatch(text, /가명/);
   assert.ok(!none.includes("중앙값"));
   log.close(); empty.close();
 });
@@ -208,4 +211,60 @@ test("formatUsageReport: 숫자와 뜻을 같이 적고, 비율은 분모가 0 �
 test("USAGE_COMMAND: 지표 요청 글", () => {
   for (const s of ["지표", "이용 지표", "사용지표"]) assert.match(s, USAGE_COMMAND);
   for (const s of ["지표 보여줘", "CPU 지표", "지표?"]) assert.doesNotMatch(s, USAGE_COMMAND);
+});
+
+test("USAGE_FORGET_COMMAND: 본인 이용 기록 삭제 요청 글", () => {
+  for (const s of ["이용 기록 삭제", "이용기록 삭제", "이용기록삭제", "내 이용 기록 삭제", "이용 기록 삭제해줘", "이용 기록 삭제해 주세요"]) {
+    assert.match(s, USAGE_FORGET_COMMAND, s);
+  }
+  for (const s of ["기록 삭제", "이용 기록", "알림 이용 기록 삭제", "이용 기록 삭제하면 어떻게 돼?", "로그 기록 삭제"]) {
+    assert.doesNotMatch(s, USAGE_FORGET_COMMAND, s);
+  }
+});
+
+test("forgetUser: 그 워크스페이스의 그 사람 기록만 지우고, 지운 시각과 건수를 사람 식별 없이 남긴다", (t) => {
+  const logs: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+  const c = clock();
+  const log = new UsageLog(":memory:", { now: c.now, timeZone: "Asia/Seoul" });
+  log.record("T1", "U1", "ask");
+  log.record("T1", "U1", "rule_request");
+  log.record("T1", "U2", "ask");
+  log.record("T2", "U1", "ask");
+  const actor = log.actor("T1", "U1");
+  assert.equal(log.forgetUser("T1", "U1"), 2);
+  // 지운 뒤 같은 요청은 0건이어도 요청을 받은 기록을 남긴다.
+  c.set(NOON + 60_000);
+  assert.equal(log.forgetUser("T1", "U1"), 0);
+  const r = log.report(log.today());
+  assert.equal(r.dau, 2);
+  assert.equal(r.workspaces, 2);
+  assert.deepEqual(logs, [
+    `[usage] deleted reason=user team=T1 count=2 at=${new Date(NOON).toISOString()}`,
+    `[usage] deleted reason=user team=T1 count=0 at=${new Date(NOON + 60_000).toISOString()}`,
+  ]);
+  assert.ok(!logs.join("\n").includes(actor));
+  log.close();
+});
+
+test("purge·forgetTeam: 지운 시각과 건수를 남기고, 지울 것이 없는 정기 삭제는 남기지 않는다", (t) => {
+  const logs: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+  const c = clock(NOON - (USAGE_RETENTION_DAYS + 1) * DAY);
+  const log = new UsageLog(":memory:", { now: c.now, timeZone: "Asia/Seoul" });
+  log.record("T1", "A", "ask");
+  c.set(NOON - 2 * DAY);
+  log.record("T1", "A", "ask"); log.record("T2", "B", "ask"); log.record("T2", "C", "ask");
+  c.set(NOON);
+  assert.equal(log.purge(), 1);
+  assert.equal(log.purge(), 0);
+  assert.equal(log.forgetTeam("T2"), 2);
+  assert.equal(log.forgetTeam("T2"), 0);
+  const at = new Date(NOON).toISOString();
+  assert.deepEqual(logs, [
+    `[usage] deleted reason=retention count=1 at=${at}`,
+    `[usage] deleted reason=uninstall team=T2 count=2 at=${at}`,
+    `[usage] deleted reason=uninstall team=T2 count=0 at=${at}`,
+  ]);
+  log.close();
 });

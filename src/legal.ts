@@ -3,7 +3,7 @@
 // Privacy Policy + Terms of Service 페이지 HTML — Slack App Directory submit
 // 시 필수. landing.ts 와 같은 흰 바탕·파랑 링크 색을 쓴다.
 
-const PRIVACY_UPDATED = "2026-12-18";
+const PRIVACY_UPDATED = "2026-12-21";
 const TERMS_UPDATED = "2026-12-14";
 const SUPPORT_UPDATED = "2026-12-14";
 const SUPPORT_EMAIL = "support@whatap.io";
@@ -89,7 +89,7 @@ export function privacyPageHtml({ usageEnabled = true }: { usageEnabled?: boolea
       <li>WhaTap OAuth access token·refresh token, 사용자 식별자와 이메일 — 브라우저에서 로그인·동의 후 연결</li>
       <li>스레드 대화 기록 — 동일 스레드 내 최근 메시지 (컨텍스트 유지용)</li>
       <li>워크스페이스 OAuth 토큰 — 봇이 메시지 송수신용</li>
-      ${usageEnabled ? "<li>이용 기록 — 기능을 쓴 시각과 종류(질문, 알림 규칙, 알림 분석), 워크스페이스 ID. 사용자는 Slack 사용자 ID 대신 가명 식별자로 기록하며 질문 내용은 기록하지 않습니다.</li>" : ""}
+      ${usageEnabled ? "<li>이용 기록 — 기능을 쓴 시각과 종류(질문, 알림 규칙, 알림 분석), 워크스페이스 ID, 사용자 식별값. 사용자 식별값: Slack 사용자 ID를 일방향으로 변환한 값이며, 다른 정보와 결합하면 사용자를 알아볼 수 있어 개인정보로 보호합니다. 질문 내용은 기록하지 않습니다.</li>" : ""}
     </ul>
 
     <h2>2. 사용 목적</h2>
@@ -129,7 +129,7 @@ export function privacyPageHtml({ usageEnabled = true }: { usageEnabled?: boolea
       <li>WhaTap OAuth 연결 — <code>logout</code>, 무효 refresh token 확인 또는 앱 삭제·봇 토큰 회수 이벤트 처리 시 로컬 연결 삭제</li>
       <li>봇의 스레드 대화 기록 — 봇은 30분간 활동이 없는 대화 기록을 다음 조회 때 삭제합니다. 앱을 제거한 경우 봇의 기록은 삭제되지만, Slack에 게시된 대화 기록은 고객 워크스페이스 정책에 따라 남을 수 있습니다.</li>
       <li>Slack 설치 토큰 — 앱 삭제 또는 해당 봇 토큰 회수 이벤트 처리 시 삭제</li>
-      ${usageEnabled ? "<li>봇의 이용 기록 — 180일 보관한 뒤 자동으로 삭제합니다. 앱을 제거하면 그 워크스페이스의 기록을 바로 삭제합니다. 백업하지 않습니다.</li>" : ""}
+      ${usageEnabled ? "<li>봇의 이용 기록 — 180일 보관한 뒤 자동으로 삭제합니다. 앱을 제거하면 그 워크스페이스의 기록을, 사용자가 봇 DM 에서 <code>이용 기록 삭제</code> 를 보내면 그 사용자의 기록을 바로 삭제합니다. 삭제 일시와 건수를 기록합니다. 백업하지 않습니다.</li>" : ""}
       <li>WhaTap AI 서버의 대화 기록 — 대화 내용은 마지막 활동 뒤 3일 보관합니다. 응답 품질 점검에 쓰는 처리 기록(질문, 답변, 조회 결과, 사용자 식별자)은 365일 보관한 뒤 자동으로 삭제합니다. 이메일로 삭제를 요청하면 기간 전이라도 수동으로 삭제합니다.</li>
       <li>LLM 제공자 — Anthropic API 는 입력·출력을 받거나 생성한 때부터 30일 안에 자동 삭제합니다(<a href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data">Anthropic 보관 정책</a>). OpenAI API 는 남용 감시 기록을 최대 30일 보관합니다(<a href="https://developers.openai.com/api/docs/guides/your-data">OpenAI 보관 정책</a>). 두 회사 모두 법적 의무나 악용 대응에 필요하면 더 오래 보관할 수 있습니다.</li>
       <li>봇 로컬 삭제는 WhaTap AI 서버·LLM 제공자의 대화/로그 보관 데이터 삭제를 의미하지 않습니다.</li>
@@ -141,6 +141,7 @@ export function privacyPageHtml({ usageEnabled = true }: { usageEnabled?: boolea
     <h2>5. 사용자 권리</h2>
     <ul>
       <li>봇 DM 에서 <code>logout</code> — 등록한 WhaTap 자격증명 삭제</li>
+      ${usageEnabled ? "<li>봇 DM 에서 <code>이용 기록 삭제</code> — 본인의 이용 기록 삭제</li>" : ""}
       <li>워크스페이스 admin 이 앱을 제거하면 해당 이벤트 수신 후 봇의 워크스페이스 설치 정보·OAuth 연결·워크스페이스별 대화 기록을 정리</li>
       <li>데이터 열람 / 삭제 요청 — <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a> 로 이메일</li>
     </ul>
@@ -157,6 +158,7 @@ export function privacyPageHtml({ usageEnabled = true }: { usageEnabled?: boolea
 
     <h2>8. 연락처</h2>
     <ul>
+      <li>개인정보 보호책임자: 김성조(정보보호최고책임자 겸 개인정보보호책임자), 담당부서: DevSecOps팀, 연락처: <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a></li>
       <li>이메일: <a href="mailto:${SUPPORT_EMAIL}">${SUPPORT_EMAIL}</a></li>
       <li>WhaTap: <a href="https://whatap.io">https://whatap.io</a></li>
     </ul>

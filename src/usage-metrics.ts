@@ -2,7 +2,9 @@
 //
 // 기능을 쓸 때마다 한 줄(언제, 어느 워크스페이스, 누가, 무엇을)을 남기고, 그 줄로 하루·7일·30일 사용자 수,
 // DAU/MAU, 다시 쓴 비율, 기능별 횟수, 자동 분석이 걸린 시간을 센다. 질문 내용은 남기지 않는다.
-// 사람은 Slack 사용자 ID 대신 이 DB 에만 있는 비밀값으로 만든 가명(HMAC)으로 남긴다.
+// 사람은 Slack 사용자 ID 대신 이 DB 에 있는 비밀값으로 일방향 변환한 식별값(HMAC)으로 남긴다.
+// 비밀값이 같은 DB 에 있어 이 파일만 있으면 Slack 사용자 ID 로 식별값을 다시 만들 수 있다. 그래서 가명정보가 아니라
+// 개인정보로 다루고, 사용자가 본인 기록을 지울 수 있게 한다(forgetUser). 지울 때마다 시각과 건수를 로그로 남긴다.
 
 import Database from "better-sqlite3";
 import { createHmac, randomBytes } from "node:crypto";
@@ -143,7 +145,7 @@ export class UsageLog {
     return localTime(this.now(), this.timeZone).day;
   }
 
-  /** 같은 사람은 늘 같은 가명이 된다. Slack 사용자 ID 는 DB 에 남지 않는다. */
+  /** 같은 사람은 늘 같은 식별값이 된다. Slack 사용자 ID 는 DB 에 남지 않지만, 같은 DB 의 비밀값으로 다시 계산할 수 있다. */
   actor(teamId: string, userId: string): string {
     return createHmac("sha256", this.salt).update(`${teamId}\n${userId}`).digest("hex").slice(0, 32);
   }
@@ -163,7 +165,16 @@ export class UsageLog {
 
   /** 앱을 지운 워크스페이스의 기록을 지운다. */
   forgetTeam(teamId: string): number {
-    return this.db.prepare("DELETE FROM usage_events WHERE team = ?").run(teamId).changes;
+    const count = this.db.prepare("DELETE FROM usage_events WHERE team = ?").run(teamId).changes;
+    this.deleted("uninstall", count, teamId);
+    return count;
+  }
+
+  /** 사용자가 요청하면 그 워크스페이스에서 그 사람의 기록을 지운다. */
+  forgetUser(teamId: string, userId: string): number {
+    const count = this.db.prepare("DELETE FROM usage_events WHERE team = ? AND actor = ?").run(teamId, this.actor(teamId, userId)).changes;
+    this.deleted("user", count, teamId);
+    return count;
   }
 
   /** 보관 기간이 지난 기록을 지운다. */
@@ -171,7 +182,15 @@ export class UsageLog {
     // 집계 날짜가 아니라 기록한 시각으로 계산해야 다음 자정까지 더 보관하지 않는다.
     const cutoff = this.now() - USAGE_RETENTION_DAYS * 86_400_000;
     this.db.prepare("DELETE FROM usage_reports WHERE at <= ?").run(cutoff);
-    return this.db.prepare("DELETE FROM usage_events WHERE at <= ?").run(cutoff).changes;
+    const count = this.db.prepare("DELETE FROM usage_events WHERE at <= ?").run(cutoff).changes;
+    // 5분마다 돌므로 지운 것이 있을 때만 남긴다.
+    if (count > 0) this.deleted("retention", count);
+    return count;
+  }
+
+  /** 삭제 이력 — 지운 사유, 시각, 건수. 누구의 기록인지(식별값)는 남기지 않는다. */
+  private deleted(reason: "retention" | "uninstall" | "user", count: number, teamId?: string): void {
+    console.log(`[usage] deleted reason=${reason}${teamId ? ` team=${teamId}` : ""} count=${count} at=${new Date(this.now()).toISOString()}`);
   }
 
   /** 그날 지표를 올릴 차례를 잡는다. 이미 올렸으면(재시작 뒤에도) false. */
@@ -265,9 +284,12 @@ export function formatUsageReport(r: UsageReport): string {
     `• 자동 분석: ${pair("auto_analysis")}건 · 받은 사람 7일 ${r.autoReceivers}명` +
       (r.autoMedianMs !== null ? ` · 알림 뒤 답까지 중앙값 ${seconds(r.autoMedianMs)}` : ""),
     `• 쓴 워크스페이스: 7일 ${r.workspaces}곳`,
-    "_쓴 사람은 질문, 알림 규칙, 알림 분석을 직접 한 사람이에요. 자동 분석만 받은 사람은 넣지 않아요. 사람은 가명으로 셉니다._",
+    "_쓴 사람은 질문, 알림 규칙, 알림 분석을 직접 한 사람이에요. 자동 분석만 받은 사람은 넣지 않아요. 사람은 Slack 사용자 ID 대신 변환한 식별값으로 셉니다._",
   ];
   return lines.join("\n");
 }
 
 export const USAGE_COMMAND = /^(?:이용\s*|사용\s*)?지표$/;
+
+/** 본인 이용 기록을 지우는 요청 글. 글 전체가 이것일 때만 명령으로 본다. */
+export const USAGE_FORGET_COMMAND = /^(?:내\s*)?이용\s*기록\s*삭제(?:\s*해\s*(?:줘|주세요))?$/;
