@@ -564,16 +564,16 @@ test("webhook analysis uses the alert's project and never infers a screen or pro
   linkU1(f);
   const start = alertMessage();
   // A rule name that reads like a screen question for another project.
-  start.attachments[0].pretext = start.attachments[0].pretext.replace("[test-rule]", "[gpu 트렌드 pcode 3396]");
+  start.attachments[0].pretext = start.attachments[0].pretext.replace("[test-rule]", "[gpu 트렌드 pcode 4321]");
   await f.incoming(start);
   await f.action("webhook_alert_analyze", undefined, "T1", { value: start.ts, message: { ts: "1.1", thread_ts: start.ts } });
   assert.equal(f.alertCalls.length, 1);
   assert.equal(f.alertCalls[0].pcode, 42);
   assert.equal(f.alertCalls[0].currentUrl, undefined);
   // The same wording typed by a person is still inferred as before.
-  await f.message("gpu 트렌드 pcode 3396 보여줘");
-  assert.equal(f.alertCalls[1].pcode, 3396);
-  assert.match(String(f.alertCalls[1].currentUrl), /3396/);
+  await f.message("gpu 트렌드 pcode 4321 보여줘");
+  assert.equal(f.alertCalls[1].pcode, 4321);
+  assert.match(String(f.alertCalls[1].currentUrl), /4321/);
 });
 const laterTs = (ts: string, seconds: number) => `${Number(ts.split(".")[0]) + seconds}.000001`;
 test("webhook RECOVERED records actual event times and elapsed seconds once on the start", async (t) => {
@@ -1750,15 +1750,15 @@ test("options are cut to what a Slack button row accepts, and the answer says so
 });
 
 // ── DM 대화 잇기 ────────────────────────────────────────────────────────────
-// 실제 사고(2026-11-11 봇 DM): "어느 프로젝트의 알림을 삭제할까요?" 에 "3396" 이라고 답했더니 봇이 앞 질문을
+// 실제 사고(2026-11-11 봇 DM): "어느 프로젝트의 알림을 삭제할까요?" 에 "4321" 이라고 답했더니 봇이 앞 질문을
 // 잊고 프로젝트 상태를 답했다. DM 본문의 메시지마다 새 대화를 열었기 때문이다.
 test("DM messages outside a thread continue one conversation and are answered in the DM itself", { timeout: 5000 }, async (t) => {
   const f = await fixture(t); linkU1(f);
   await f.message("[AI] 임시 확인용 알림 삭제해줘", { ts: "100.1" });
-  await f.message("3396", { ts: "100.2" });
+  await f.message("4321", { ts: "100.2" });
   assert.deepEqual(f.directCalls, [
     { text: "[AI] 임시 확인용 알림 삭제해줘", conversationId: undefined },
-    { text: "3396", conversationId: "fixture-conv" },
+    { text: "4321", conversationId: "fixture-conv" },
   ]);
   assert.ok(f.publicPosts.every((p) => p.thread_ts === undefined), "replies stay in the DM, not in a thread");
 });
@@ -1845,7 +1845,7 @@ test("a DM message sent while the previous answer is still coming waits for it, 
   f.answerWith(async (call) => { if (call === 1) await firstAnswer.promise; return fixtureAnswer({ argusConversationId: "conv-A" }); });
   const first = f.message("[AI] 임시 확인용 알림 삭제해줘", { ts: "300.1" });
   await until(() => f.directCalls.length === 1);
-  const second = f.message("3396", { ts: "300.2" });
+  const second = f.message("4321", { ts: "300.2" });
   await settle();
   assert.equal(f.directCalls.length, 1, "the second turn does not reach argus while the first is running");
   assert.equal(f.publicPosts.length, 2, "but its placeholder is already up, so the user sees it was received");
@@ -1860,7 +1860,7 @@ test("a thread reply under a DM message also waits for the DM turn it continues"
   f.answerWith(async (call) => { if (call === 1) await firstAnswer.promise; return fixtureAnswer({ argusConversationId: "conv-A" }); });
   const first = f.message("알림 삭제해줘", { ts: "310.1" });
   await until(() => f.directCalls.length === 1);
-  const inThread = f.message("3396", { ts: "310.2", thread_ts: "310.1" });
+  const inThread = f.message("4321", { ts: "310.2", thread_ts: "310.1" });
   await settle();
   assert.equal(f.directCalls.length, 1);
   firstAnswer.resolve();
@@ -1900,8 +1900,8 @@ test("a conversation argus no longer knows is dropped, and the question is asked
   });
   await f.message("[AI] 임시 확인용 알림 삭제해줘", { ts: "400.1" });
   assert.doesNotMatch(f.updates.at(-1).text, /새 대화/);
-  await f.message("3396", { ts: "400.2" });
-  assert.deepEqual(f.directCalls.slice(1), [{ text: "3396", conversationId: "conv-old" }, { text: "3396", conversationId: undefined }]);
+  await f.message("4321", { ts: "400.2" });
+  assert.deepEqual(f.directCalls.slice(1), [{ text: "4321", conversationId: "conv-old" }, { text: "4321", conversationId: undefined }]);
   assert.match(f.updates.at(-1).text, /fixture answer/, "the question is answered");
   assert.match(f.updates.at(-1).text, /새 대화/, "and the answer says the earlier context was not carried over");
   await f.message("그 다음은?", { ts: "400.3" });
@@ -1993,7 +1993,7 @@ test("만료된 연결로 질문하면 만료됐다고 알리고 다시 연결�
   const f = await fixture(t);
   saveLink(f, Date.now() - 1_000);
   f.oauthClient.refresh = expiredRefresh;
-  await f.message("pcode 3396 최근 24시간 알림 보여줘");
+  await f.message("pcode 4321 최근 24시간 알림 보여줘");
   assert.equal(f.counts().argusCalls, 0);
   assert.equal(f.links.get("T1", "U1"), null);
   const replies = repliesOf(f);
@@ -2004,7 +2004,7 @@ test("만료된 연결로 질문하면 만료됐다고 알리고 다시 연결�
 
 test("처음 연결하는 사람에게는 만료라고 하지 않는다", { timeout: 5000 }, async (t) => {
   const f = await fixture(t);
-  await f.message("pcode 3396 최근 24시간 알림 보여줘");
+  await f.message("pcode 4321 최근 24시간 알림 보여줘");
   const replies = repliesOf(f);
   assert.equal(replies.length, 1);
   assert.match(replies[0], /와탭 계정을 연결하면/);
@@ -2069,9 +2069,9 @@ const opmChip = (payload: Record<string, unknown> = {}) => ({
   label: "디스크 정리: /app/logs 의 7일 지난 로그 삭제",
   payload: {
     confirmToken: OPM_TOKEN, proposalId: "p-1", tool: "operant_action", risk: "warning",
-    pcode: 3396, oid: 1234, oname: "demo-was-01", title: "디스크 정리: /app/logs 의 7일 지난 로그 삭제",
+    pcode: 4321, oid: 1234, oname: "demo-was-01", title: "디스크 정리: /app/logs 의 7일 지난 로그 삭제",
     rationale: "/app/logs 사용률 92%", expiresAt: Date.now() + 30 * 60_000,
-    arguments: { function: "disk_cleanup", pcode: 3396, oid: 1234, params: { path: "/app/logs", days: "7" } },
+    arguments: { function: "disk_cleanup", pcode: 4321, oid: 1234, params: { path: "/app/logs", days: "7" } },
     ...payload,
   },
 });
@@ -2111,7 +2111,7 @@ async function opmAnswered(f: Awaited<ReturnType<typeof fixture>>, chip = opmChi
   return { message: { ts: "9.9", text: final.text, blocks: final.blocks }, apply: apply.action_id as string, cancel: cancel.action_id as string };
 }
 const proposal = (status: string, extra: Record<string, unknown> = {}) => ({ id: "p-1", status, tool: "operant_action", risk: "warning",
-  pcode: 3396, oid: 1234, oname: "demo-was-01", title: "디스크 정리: /app/logs 의 7일 지난 로그 삭제", ...extra });
+  pcode: 4321, oid: 1234, oname: "demo-was-01", title: "디스크 정리: /app/logs 의 7일 지난 로그 삭제", ...extra });
 
 test("webhook 분석 답의 OPM 조치안은 누른 사람에게 묶인 [조치 실행] 버튼으로 알림 스레드에 붙고, 실행 결과도 그 스레드에 남는다", { timeout: 5000 }, async (t) => {
   const f = await fixture(t, true, true, { env: alertEnv });

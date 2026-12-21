@@ -355,7 +355,7 @@ test("login 링크 → 와탭 로그인 → 콜백 → 암호화 저장 → 질�
     const steps: string[] = [];
     const answer = await askWhatapExpertDirect(
       { url: argus.url, apiToken: "", accessToken: token },
-      { query: "내 프로젝트 보여줘", pcode: 38 },
+      { query: "내 프로젝트 보여줘", pcode: 42 },
       (p) => {
         if (p.subTool) steps.push(p.subTool);
       },
@@ -370,7 +370,7 @@ test("login 링크 → 와탭 로그인 → 콜백 → 암호화 저장 → 질�
     assert.equal(sent.headers["x-argus-token"], undefined);
     assert.deepEqual(sent.body, {
       message: "내 프로젝트 보여줘",
-      pcode: 38,
+      pcode: 42,
       context: { client: "slack" },
     });
   } finally {

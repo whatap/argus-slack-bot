@@ -15,8 +15,8 @@ test("**bold** → *bold*", () => {
 
 test("[text](url) → <url|text>", () => {
   assert.equal(
-    toSlackMrkdwn("[프로젝트](https://example.com/pcode/3396)"),
-    "<https://example.com/pcode/3396|프로젝트>",
+    toSlackMrkdwn("[프로젝트](https://example.com/pcode/4321)"),
+    "<https://example.com/pcode/4321|프로젝트>",
   );
 });
 
@@ -32,13 +32,13 @@ test("표 → 코드블록으로 자동 변환", () => {
   const md = [
     "| pcode | name |",
     "|-------|------|",
-    "| 3396  | gpu  |",
+    "| 4321  | gpu  |",
     "",
   ].join("\n");
   const out = toSlackMrkdwn(md);
   assert.match(out, /^```/m, "코드블록 시작 마커가 있어야");
   assert.match(out, /pcode/, "표 내용은 보존");
-  assert.match(out, /3396/);
+  assert.match(out, /4321/);
 });
 
 test("inline `code` 는 그대로 보존", () => {
@@ -132,7 +132,7 @@ test("splitCode — 글과 코드블록을 순서대로 나누고 언어 표시�
 });
 
 test("plainInput — 글 전체를 감싼 코드 표시만 벗긴다", () => {
-  const ask = "3895 프로젝트에 demo 네임스페이스 Pending Pod 알림 설정해줘";
+  const ask = "6789 프로젝트에 demo 네임스페이스 Pending Pod 알림 설정해줘";
   for (const wrapped of ["```" + ask + "```", "```" + ask + "```\n", "```\n" + ask + "\n```", "```text\n" + ask + "\n```", "`" + ask + "`", "  " + ask + "\n"]) {
     assert.equal(plainInput(wrapped), ask, JSON.stringify(wrapped));
   }

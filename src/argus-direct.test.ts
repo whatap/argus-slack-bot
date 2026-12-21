@@ -190,14 +190,14 @@ async function captureRequest(
 test("로그인 사용자의 질문은 화면 채팅과 같은 /v1/chat 으로 가고, 자격은 사용자 토큰만 싣는다", async () => {
   const sent = await captureRequest(
     { url: "https://front.invalid/argus", apiToken: "", accessToken: "synthetic-access" },
-    { query: "CPU 높은 파드 보여줘", pcode: 3396, conversationId: "conv-9" },
+    { query: "CPU 높은 파드 보여줘", pcode: 4321, conversationId: "conv-9" },
   );
   assert.equal(sent.url, "https://front.invalid/argus/v1/chat");
   assert.equal(sent.headers.Authorization, ["Bearer", "synthetic-access"].join(" "));
   assert.equal(sent.headers.Cookie, undefined);
   assert.deepEqual(sent.body, {
     message: "CPU 높은 파드 보여줘",
-    pcode: 3396,
+    pcode: 4321,
     conversationId: "conv-9",
     context: { client: "slack" },
   });
@@ -206,9 +206,9 @@ test("로그인 사용자의 질문은 화면 채팅과 같은 /v1/chat 으로 �
 test("로그인 사용자의 질문에도 추론한 화면(currentUrl)을 싣는다", async () => {
   const sent = await captureRequest(
     { url: "https://front.invalid/argus", apiToken: "", accessToken: "synthetic-access" },
-    { query: "CPU 높은 파드 보여줘", pcode: 3396, currentUrl: "/v2/project/cpm/3396/containerMap" },
+    { query: "CPU 높은 파드 보여줘", pcode: 4321, currentUrl: "/v2/project/cpm/4321/containerMap" },
   );
-  assert.deepEqual(sent.body.context, { client: "slack", currentUrl: "/v2/project/cpm/3396/containerMap" });
+  assert.deepEqual(sent.body.context, { client: "slack", currentUrl: "/v2/project/cpm/4321/containerMap" });
 });
 
 // ── render_options: argus 가 선택지를 tool_use 블록으로 보낸다 ──────────────

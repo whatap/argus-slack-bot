@@ -4,9 +4,9 @@ import test from "node:test";
 import { OpmChipStore, describeOpmError, describeOpmOutcome, opmChipBlocks, renderOpmProposal } from "./opm-action-chips.js";
 
 const base = (extra: Record<string, unknown> = {}) => ({
-  confirmToken: "oa_unit", proposalId: "p-1", tool: "operant_action", risk: "warning", pcode: 3396, oid: 1234,
+  confirmToken: "oa_unit", proposalId: "p-1", tool: "operant_action", risk: "warning", pcode: 4321, oid: 1234,
   oname: "demo-was-01", title: "디스크 정리", rationale: "/app/logs 사용률 92%", expiresAt: Date.UTC(2026, 10, 17, 9, 30),
-  arguments: { function: "disk_cleanup", pcode: 3396, oid: 1234, params: { path: "/app/logs", days: "7" } },
+  arguments: { function: "disk_cleanup", pcode: 4321, oid: 1234, params: { path: "/app/logs", days: "7" } },
   ...extra,
 });
 const chipOf = (payload: Record<string, unknown>) => ({ type: "applyOpmAction", label: String(payload["title"] ?? ""), payload });
@@ -15,7 +15,7 @@ const owner = { teamId: "T1", userId: "U1" };
 test("조치안에는 대상 서버·실행할 함수와 인자·위험도·근거·확인 마감이 보인다", () => {
   const text = renderOpmProposal(base());
   assert.match(text, /demo-was-01/);
-  assert.match(text, /pcode 3396/);
+  assert.match(text, /pcode 4321/);
   assert.match(text, /disk_cleanup/);
   assert.match(text, /path=\/app\/logs/);
   assert.match(text, /days=7/);
@@ -33,7 +33,7 @@ test("모델이 쓴 문장이 Slack 멘션·링크로 해석되지 않는다", (
 
 test("스크립트 조치는 실행할 스크립트를 코드 블록으로 보이고, 코드 블록을 깨지 않는다", () => {
   const script = "#!/bin/sh\nfind /app/logs -mtime +7 -delete\necho '```' <done>";
-  const text = renderOpmProposal(base({ tool: "operant_execute", risk: "critical", arguments: { pcode: 3396, oid: 1234, scriptContent: script } }));
+  const text = renderOpmProposal(base({ tool: "operant_execute", risk: "critical", arguments: { pcode: 4321, oid: 1234, scriptContent: script } }));
   assert.match(text, /스크립트/);
   assert.match(text, /find \/app\/logs -mtime \+7 -delete/);
   assert.equal(text.split("```").length - 1, 2, "코드 블록은 한 쌍뿐이다");
@@ -68,7 +68,7 @@ test("확인 토큰은 버튼·문단 어디에도 없고, 손잡이로 받은 �
 });
 
 const proposal = (status: string, extra: Record<string, unknown> = {}) => ({
-  proposal: { id: "p-1", status, title: "디스크 정리", oname: "demo-was-01", pcode: 3396, ...extra },
+  proposal: { id: "p-1", status, title: "디스크 정리", oname: "demo-was-01", pcode: 4321, ...extra },
 });
 
 test("실행 결과마다 버튼 자리의 상태와 스레드 문장이 다르다", () => {
