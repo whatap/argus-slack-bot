@@ -35,15 +35,21 @@ test("public landing labels its sample conversation and ships no internal sample
 
 test("privacy page only describes usage metrics when collection is enabled", () => {
   const off = privacyPageHtml({ usageEnabled: false });
-  assert.doesNotMatch(off, /이용 기록|가명 식별자|180일|기능별 이용 횟수/);
+  assert.doesNotMatch(off, /이용 기록|가명|식별값|180일|기능별 이용 횟수/);
   for (const part of ["refresh token", "스레드 대화 기록", "365일", "Anthropic", "OpenAI", "백업"]) {
     assert.ok(off.includes(part), part);
   }
   const on = privacyPageHtml({ usageEnabled: true });
   assert.equal(on, privacyPageHtml());
-  assert.match(on, /이용 기록.*가명 식별자/);
+  // 식별값을 만드는 비밀값이 이용 기록과 같은 파일에 있어 가명정보라고 쓰지 않는다(개인정보로 보호한다).
+  assert.doesNotMatch(on, /가명/);
+  assert.match(on, /이용 기록.*사용자 식별값: Slack 사용자 ID를 일방향으로 변환한 값이며, 다른 정보와 결합하면 사용자를 알아볼 수 있어 개인정보로 보호합니다\./);
   assert.match(on, /서비스 개선.*기능별 이용 횟수/);
-  assert.match(on, /봇의 이용 기록.*180일.*앱을 제거하면.*백업하지 않습니다/);
+  assert.match(on, /봇의 이용 기록.*180일.*앱을 제거하면.*<code>이용 기록 삭제<\/code>.*삭제 일시와 건수를 기록합니다.*백업하지 않습니다/);
+  // 4절: 본인 삭제는 명령을 보낸 워크스페이스의 기록만 지운다.
+  assert.match(on, /<code>이용 기록 삭제<\/code> 를 보내면 명령을 보낸 워크스페이스에 있는 그 사용자의 기록을 바로 삭제합니다\./);
+  // 5절: 사용자가 봇 DM 에서 본인 이용 기록을 지운다.
+  assert.match(on, /봇 DM 에서 <code>이용 기록 삭제<\/code> — 명령을 보낸 워크스페이스의 본인 이용 기록 삭제</);
 });
 
 test("privacy page documents OAuth tokens and separates local deletion from upstream retention", () => {
@@ -151,4 +157,10 @@ test("public legal pages list only the company support address, never a personal
   // 방침에는 국외로 이전받는 자의 연락처(각 사 개인정보처리방침에 공개된 주소)만 더 들어간다.
   assert.deepEqual(addressesIn(privacyPageHtml()), ["dsar@openai.com", "privacy@anthropic.com", "support@whatap.io"]);
   assert.doesNotMatch(privacyPageHtml(), /지원 창구를 확정/);
+});
+
+test("privacy page names the privacy officer and department from the company policy", () => {
+  for (const html of [privacyPageHtml(), privacyPageHtml({ usageEnabled: false })]) {
+    assert.match(html, /개인정보 보호책임자: 김성조\(정보보호최고책임자 겸 개인정보보호책임자\), 담당부서: DevSecOps팀, 연락처: <a href="mailto:support@whatap\.io">support@whatap\.io<\/a>/);
+  }
 });

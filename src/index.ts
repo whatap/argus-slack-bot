@@ -91,7 +91,7 @@ import { plainInput, splitCode, splitForSections, splitForSlack, toPlainMrkdwn, 
 import { SLACK_COMMAND_KINDS, createSlackApp, loadSlackSettings, slashCommandName } from "./slack-app.js";
 import { createSlackFailureHandler } from "./slack-failure-log.js";
 import { createSlackLifecycleHandlers } from "./slack-lifecycle.js";
-import { USAGE_COMMAND, UsageLog, addDays, formatUsageReport, loadUsageSettings, localTime, usageTimers, type UsageKind, type UsageSettings } from "./usage-metrics.js";
+import { USAGE_COMMAND, USAGE_FORGET_COMMAND, UsageLog, addDays, formatUsageReport, loadUsageSettings, localTime, usageTimers, type UsageKind, type UsageSettings } from "./usage-metrics.js";
 import { ACCOUNT_SETUP_GUIDANCE, ANALYSIS_MENU, helpBlocks, whatapLoginHelp } from "./onboarding.js";
 import { TurnQueue } from "./turn-queue.js";
 import { UserTokenStore, maskToken, type UserCreds } from "./user-tokens.js";
@@ -652,6 +652,18 @@ async function main() {
     // 이용 지표는 USAGE_ADMINS 에 적은 사람에게만, 본인에게만 보인다. 다른 사람이 보낸 `지표` 는 평소 질문으로 간다.
     if (usage && USAGE?.admins.has(`${teamId}:${userId}`) && USAGE_COMMAND.test(text)) {
       await replyPrivately(privateCtx, formatUsageReport(usage.reportNow()));
+      return;
+    }
+    // 본인 이용 기록 삭제(개인정보 처리방침 5절). 와탭 계정 연결과 상관없이 받고, Argus 에 묻지 않는다.
+    if (USAGE_FORGET_COMMAND.test(text)) {
+      if (!usage) {
+        await replyPrivately(privateCtx, "이 봇은 이용 기록을 남기지 않아요.");
+        return;
+      }
+      const count = usage.forgetUser(teamId, userId);
+      await replyPrivately(privateCtx, count > 0
+        ? `이용 기록 ${count}건을 지웠어요. 앞으로 기능을 쓰면 다시 기록돼요.`
+        : "지울 이용 기록이 없어요.");
       return;
     }
     const cmd = parseCommand(text, !!whatapLogin);

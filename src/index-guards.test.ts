@@ -4081,6 +4081,86 @@ test("이용 지표: 사람이 쓴 기능만 세고, USAGE_ADMINS 에 있는 사
   assert.ok(!g.publicPosts.some((p: any) => /이용 지표/.test(p.text ?? "")));
 });
 
+test("이용 기록 삭제: 보낸 사람의 이용 기록만 지우고, Argus 에 묻지 않으며, 지운 시각과 건수를 남긴다", async t => {
+  // UsageLog 는 실제 모듈이라 봇 sandbox 가 아닌 전역 console 에 삭제 이력을 남긴다.
+  const usageLines: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { usageLines.push(args.map(String).join(" ")); });
+  const f = await fixture(t, true, true); linkU1(f);
+  await f.message("내 프로젝트 보여줘");
+  assert.equal(f.directCalls.length, 1);
+  // 같은 워크스페이스의 다른 사람 기록은 남아야 한다.
+  f.usage().record("T1", "U2", "ask");
+  assert.equal(f.usage().reportNow().todaySoFar, 2);
+  await f.message("이용 기록 삭제");
+  assert.equal(f.directCalls.length, 1);
+  assert.match(f.publicPosts.at(-1).text, /이용 기록 1건을 지웠어요/);
+  assert.equal(f.usage().reportNow().todaySoFar, 1);
+  assert.ok(usageLines.some((l) => /^\[usage\] deleted reason=user team=T1 count=1 at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(l)), usageLines.join("\n"));
+  assert.ok(!usageLines.some((l) => l.includes(f.usage().actor("T1", "U1"))));
+  // 명령은 이용 기록에 남지 않는다. 다시 보내면 지울 것이 없다고 답한다.
+  await f.message("이용 기록 삭제");
+  assert.match(f.publicPosts.at(-1).text, /지울 이용 기록이 없어요/);
+  assert.equal(f.directCalls.length, 1);
+  assert.equal(f.usage().reportNow().todaySoFar, 1);
+});
+
+test("이용 기록 삭제: 와탭 계정을 연결하지 않은 사람도 지울 수 있다", async t => {
+  const f = await fixture(t, true, true);
+  f.usage().record("T1", "U1", "ask");
+  await f.message("이용 기록 삭제");
+  assert.match(f.publicPosts.at(-1).text, /이용 기록 1건을 지웠어요/);
+  assert.equal(f.usage().reportNow().todaySoFar, 0);
+  assert.equal(f.directCalls.length, 0);
+});
+
+test("이용 기록 삭제: 이용 지표를 끈 봇은 남긴 기록이 없다고 답하고 Argus 에 묻지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: { USAGE_METRICS: "0" } }); linkU1(f);
+  await f.message("이용 기록 삭제");
+  assert.equal(f.directCalls.length, 0);
+  assert.match(f.publicPosts.at(-1).text, /이용 기록을 남기지 않아요/);
+  // 채널에서 멘션으로 물어도 답은 보낸 사람에게만 보인다.
+  const posted = f.publicPosts.length;
+  await f.mention({ channel: "C1", user: "U1", ts: "2.0", text: "<@UBOT> 이용 기록 삭제" });
+  assert.equal(f.publicPosts.length, posted);
+  assert.equal(f.privatePosts.length, 1);
+  assert.equal(f.privatePosts[0].user, "U1");
+  assert.match(f.privatePosts[0].text, /이용 기록을 남기지 않아요/);
+  assert.equal(f.directCalls.length, 0);
+});
+
+test("이용 기록 삭제: 채널에서 멘션으로 보내도 지우고, 답은 보낸 사람에게만 보인다", async t => {
+  const f = await fixture(t, true, true);
+  f.usage().record("T1", "U1", "ask");
+  f.usage().record("T1", "U2", "ask");
+  const posted = f.publicPosts.length;
+  await f.mention({ channel: "C1", user: "U1", ts: "1.0", text: "<@UBOT> 이용 기록 삭제" });
+  // 지운 건수는 본인만 본다. 채널에는 아무것도 올리지 않는다.
+  assert.equal(f.publicPosts.length, posted);
+  assert.equal(f.privatePosts.length, 1);
+  assert.equal(f.privatePosts[0].user, "U1");
+  assert.equal(f.privatePosts[0].channel, "C1");
+  assert.match(f.privatePosts[0].text, /이용 기록 1건을 지웠어요/);
+  assert.equal(f.usage().reportNow().todaySoFar, 1);
+  assert.equal(f.directCalls.length, 0);
+});
+
+test("이용 기록 삭제: 앱을 지운 워크스페이스에서 온 요청은 지우지도 답하지도 않는다", async t => {
+  const usageLines: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { usageLines.push(args.map(String).join(" ")); });
+  const f = await fixture(t, true, true);
+  await f.uninstall();
+  // 삭제 여부를 보려고 테스트가 직접 넣은 기록이다(실제 봇은 앱을 지운 워크스페이스에 기록을 쓰지 않는다).
+  // 지운 설치로 온 요청을 받았다면 이 기록이 지워진다.
+  f.usage().record("T1", "U1", "ask");
+  const posted = f.publicPosts.length;
+  await f.message("이용 기록 삭제");
+  await f.mention({ channel: "C1", user: "U1", ts: "2.0", text: "<@UBOT> 이용 기록 삭제" });
+  assert.equal(f.publicPosts.length, posted);
+  assert.equal(f.privatePosts.length, 0);
+  assert.equal(f.usage().reportNow().todaySoFar, 1);
+  assert.ok(!usageLines.some((l) => l.includes("reason=user")), usageLines.join("\n"));
+});
+
 test("이용 지표: 정한 시각이 지나면 그 전날 지표를 하루 한 번 올리고, 못 올렸으면 다음 차례에 다시 올린다", async t => {
   const f = await fixture(t, true, true, { env: { USAGE_REPORT_TARGET: "T1:C9", USAGE_REPORT_HOUR: "0" } }); linkU1(f);
   const timer = f.usageClock.pending().find((p: any) => p.every === 5 * 60_000);
