@@ -29,6 +29,7 @@ HEALTH_INTERVAL=${HEALTH_INTERVAL:-3}
 SERVICE=argus-slack-bot.service
 RELEASES="$APP_ROOT/releases"
 HISTORY="$APP_ROOT/history"
+CURRENT="$APP_ROOT/current"
 SLACK_PORT=3000
 OAUTH_PORT=3901
 
@@ -54,8 +55,19 @@ machine_arch() {
 
 current_release() {
   local t
-  t=$(readlink "$APP_ROOT/current" 2>/dev/null) || return 0
+  t=$(readlink "$CURRENT" 2>/dev/null) || return 0
   basename "$t"
+}
+
+# history 에서 읽은 이름도 단일 경로 요소여야 한다. .partial 은 다음 배포 때 지우는 임시 판이다.
+release_id() { [[ $1 =~ ^[A-Za-z0-9._-]+$ && $1 != . && $1 != .. && $1 != *.partial ]]; }
+
+release_dir() {
+  release_id "$1" && [[ ! -L $RELEASES && ! -L $RELEASES/$1 && -d $RELEASES/$1 ]]
+}
+
+selected() {
+  release_dir "$1" && [[ -L $CURRENT && $CURRENT -ef $RELEASES/$1 ]]
 }
 
 previous_release() {  # <current> — history 에서 current 직전에 돌던 판(연속 중복은 하나로)
@@ -65,7 +77,7 @@ previous_release() {  # <current> — history 에서 current 직전에 돌던 �
     [ -n "$r" ] || continue
     if [ "$r" != "$last" ]; then before=$last; last=$r; fi
   done < "$HISTORY"
-  if [ "$last" = "$1" ] && [ -n "$before" ] && [ -d "$RELEASES/$before" ]; then echo "$before"; fi
+  if [ "$last" = "$1" ] && release_dir "$before"; then echo "$before"; fi
 }
 
 # history 도 배포 파일처럼 서비스 계정 소유로 맞춘다 (DEVOPS-6837)
@@ -75,44 +87,57 @@ record() {
 }
 
 switch_to() {
-  ln -sfn "releases/$1" "$APP_ROOT/current"
-  chown -h "$SERVICE_USER:$SERVICE_USER" "$APP_ROOT/current"
+  [[ ! -e $CURRENT || -L $CURRENT ]] &&
+    ln -sfn "releases/$1" "$CURRENT" && selected "$1" &&
+    chown -h "$SERVICE_USER:$SERVICE_USER" "$CURRENT"
 }
 
 http_code() { curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$1$2" || true; }
+
+# 링크를 바꿔도 이전 프로세스가 응답할 수 있다. 같은 MainPID의 실제 작업 디렉터리와 두 포트를 함께 확인한다.
+main_pid() {
+  local p
+  p=$(systemctl show "$SERVICE" -p MainPID --value 2>/dev/null) || return 1
+  [[ $p =~ ^[1-9][0-9]*$ ]] && selected "$1" &&
+    [[ $RELEASES/$1 -ef . && ${PROC_ROOT:-/proc}/$p/cwd -ef . ]] || return 1
+  echo "$p"
+}
 
 healthy_once() {
   systemctl is-active --quiet "$SERVICE" || return 1
   [ "$(http_code "$SLACK_PORT" /)" = 200 ] || return 1
   [ "$(http_code "$OAUTH_PORT" /oauth/callback)" = 400 ] || return 1
+  [ "$(main_pid "$1")" = "$2" ]
 }
 
-wait_healthy() {
-  local i=1
+# 서브셸의 . 으로 전환 직전의 물리 디렉터리를 고정한다. 링크와 프로세스가 함께 다른 판을 따라가도 거부한다.
+restart_healthy() (
+  local i=1 p last=""
+  release_dir "$1" && cd -P "$RELEASES/$1" && switch_to "$1" || return 1
+  systemctl reset-failed "$SERVICE" >/dev/null 2>&1 || true
+  systemctl restart "$SERVICE" >/dev/null 2>&1 || { say RESTART-FAILED; return 1; }
   while [ "$i" -le "$HEALTH_TRIES" ]; do
-    if healthy_once; then say "HEALTH-OK attempt=$i"; return 0; fi
+    if p=$(main_pid "$1") && healthy_once "$1" "$p"; then
+      if [ "$last" = "$p" ]; then say "HEALTH-OK attempt=$i"; return 0; fi
+      last=$p
+    else
+      last=""
+    fi
     sleep "$HEALTH_INTERVAL"
     i=$((i + 1))
   done
-  say "HEALTH-FAIL slack=$(http_code "$SLACK_PORT" /) oauth=$(http_code "$OAUTH_PORT" /oauth/callback) active=$(systemctl is-active "$SERVICE" || true)"
+  say HEALTH-FAIL
   return 1
-}
-
-# 시작 횟수 제한에 걸린 unit 은 restart 를 거부하므로 먼저 reset-failed 로 푼다. 성공 여부는 헬스체크가 정한다.
-restart() {
-  RESTART_AT=$(date +%s)
-  systemctl reset-failed "$SERVICE" >/dev/null 2>&1 || true
-  systemctl restart "$SERVICE" || say "RESTART-FAILED $SERVICE"
-}
-
-# 이번 재시작 이후의 서비스 로그만 짧게 (GitHub Actions 로그에 실린다)
-journal_tail() { journalctl -u "$SERVICE" --since "@${RESTART_AT:-0}" -n 30 -o cat --no-pager 2>/dev/null || true; }
+)
 
 preflight() {  # <실패 표식>
   [ "$(id -u)" = 0 ] || fail "$1" "root 로 실행해야 해요"
   [ -f "$CONFIG_FILE" ] || fail "$1" "CONFIG-MISSING $CONFIG_FILE (deploy/config.env.example 참고)"
   id -u "$SERVICE_USER" >/dev/null 2>&1 || fail "$1" "USER-MISSING $SERVICE_USER"
   systemctl cat "$SERVICE" >/dev/null 2>&1 || fail "$1" "UNIT-MISSING $SERVICE (서버에 미리 설치한다. deploy/systemd 참고)"
+  [[ ! -L $RELEASES && ! -L $HISTORY ]] || fail "$1" "releases/history 경로 오류"
+  INITIAL=$(current_release)
+  if [[ -e $CURRENT || -L $CURRENT ]]; then selected "$INITIAL" || fail "$1" "current 경로 오류"; fi
   SLACK_PORT=$(conf SLACK_HTTP_PORT 3000)
   OAUTH_PORT=$(conf WHATAP_OAUTH_PORT 3901)
 }
@@ -171,20 +196,20 @@ cmd_deploy() {
     shift 2
   done
   [ -n "$bucket" ] && [ -n "$key" ] && [ -n "$region" ] || fail DEPLOY-FAILED "--bucket --key --region 이 필요해요"
-  echo "$release" | grep -Eq '^[A-Za-z0-9._-]+$' || fail DEPLOY-FAILED "release 이름 형식: $release"
+  release_id "$release" || fail DEPLOY-FAILED "release 이름 형식: $release"
   echo "$sha" | grep -Eq '^[0-9a-f]{64}$' || fail DEPLOY-FAILED "sha256 형식"
   preflight DEPLOY-FAILED
   # 중단된 실행이 남긴 풀다 만 디렉터리
   rm -rf "${RELEASES:?}"/*.partial
   dest="$RELEASES/$release"
-  [ ! -e "$dest" ] || fail DEPLOY-FAILED "이미 있는 release: $release"
+  [[ ! -e $dest && ! -L $dest ]] || fail DEPLOY-FAILED "이미 있는 release: $release"
 
   # 함수가 끝난 뒤 EXIT trap 이 돌므로 local 이 아닌 전역 변수에 둔다 (set -u 에서 unbound 로 실패 처리되지 않게)
   ASB_TMP=$(mktemp -d)
   trap 'rm -rf "${ASB_TMP:-}"' EXIT
   tmp=$ASB_TMP
   aws s3 cp "s3://$bucket/$key" "$tmp/bundle.tar.gz" --region "$region" --only-show-errors \
-    || fail DEPLOY-FAILED "S3 다운로드 실패: s3://$bucket/$key"
+    >/dev/null 2>&1 || fail DEPLOY-FAILED S3-DOWNLOAD-FAILED
   actual=$(sha256_of "$tmp/bundle.tar.gz")
   [ "$actual" = "$sha" ] || fail DEPLOY-FAILED "SHA-MISMATCH expected=$sha actual=$actual"
 
@@ -204,31 +229,25 @@ cmd_deploy() {
   fi
 
   ensure_layout
-  prev=$(current_release)
-  switch_to "$release"
+  prev=$INITIAL
   say "current: ${prev:-none} -> $release"
-  restart
-  if wait_healthy; then
+  if restart_healthy "$release"; then
     record "$release"
     prune_releases "$release" "${prev:-}"
     echo "DEPLOY-OK release=$release previous=${prev:-none} node=$(sed -n 's/^node=//p' "$dest/BUILD-INFO")"
     return 0
   fi
 
-  journal_tail
-  if [ -n "$prev" ] && [ -d "$RELEASES/$prev" ]; then
-    switch_to "$prev"
-    restart
-    if wait_healthy; then
+  if [ -n "$prev" ]; then
+    if restart_healthy "$prev"; then
       record "$prev"
       rm -rf "${RELEASES:?}/$release"
       echo "ROLLBACK-OK release=$prev failed=$release"
     else
-      journal_tail
       echo "ROLLBACK-FAILED release=$prev failed=$release"
     fi
   else
-    echo "FIRST-DEPLOY-FAILED release=$release (이전 판 없음. 서비스는 이 판으로 계속 재시도하므로 설정·비밀을 고치면 뜬다. status 로 확인)"
+    echo "FIRST-DEPLOY-FAILED release=$release (이전 판 없음. 서버에서 서비스와 설정 확인 필요)"
   fi
   echo "DEPLOY-FAILED release=$release"
   return 1
@@ -237,23 +256,18 @@ cmd_deploy() {
 cmd_rollback() {
   local cur prev h=ok
   preflight ROLLBACK-FAILED
-  cur=$(current_release)
+  cur=$INITIAL
   [ -n "$cur" ] || fail ROLLBACK-FAILED "current 가 없어요"
   prev=$(previous_release "$cur")
   [ -n "$prev" ] || fail ROLLBACK-FAILED "되돌릴 직전 판이 없어요 (current=$cur)"
-  switch_to "$prev"
   say "current: $cur -> $prev"
-  restart
-  if wait_healthy; then
+  if restart_healthy "$prev"; then
     record "$prev"
     echo "ROLLBACK-OK release=$prev from=$cur"
     return 0
   fi
-  journal_tail
   # 원래 판으로 돌려놓고 그 판이 다시 뜨는지 본다
-  switch_to "$cur"
-  restart
-  wait_healthy || { h=fail; journal_tail; }
+  restart_healthy "$cur" || h=fail
   echo "ROLLBACK-FAILED release=$prev restored=$cur health=$h"
   return 1
 }

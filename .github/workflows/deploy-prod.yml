@@ -1,13 +1,13 @@
 name: Deploy argus-slack-bot (Prod)
 
-# 수동 실행만 한다. 서버·IAM·변수가 준비되기 전에는 아무 것도 바꾸지 않는다.
+# 수동 실행만 한다. 서버·IAM·환경 Secrets가 준비되기 전에는 실행하지 않는다.
 #   action=status    인스턴스 상태만 읽는다
 #   action=deploy    실행한 ref(main) 의 커밋을 묶음으로 만들어 S3 → SSM 으로 설치한다.
 #                    헬스체크를 못 넘으면 서버가 직전 판으로 되돌린다 (deploy/remote-install.sh)
 #   action=rollback  지금 판 직전에 돌던 판으로 바꾼다
 # 실행: gh workflow run deploy-prod.yml --ref main -f action=deploy
 #
-# GitHub environment `production` 의 variables (DevOps 가 준 값):
+# GitHub environment `production` 의 Secrets (일반 변수는 공개 로그에 노출된다):
 #   AWS_REGION, AWS_ROLE_ARN, S3_BUCKET, S3_PREFIX, INSTANCE_ID
 # IAM 역할 trust 는 repo:whatap/argus-slack-bot:environment:production 로 묶는다.
 # environment production 의 deployment branch 는 main 만 허용해야 한다 (다른 ref 로 돌리면 그 ref 의 스크립트가 운영 서버에서 root 로 돈다).
@@ -84,61 +84,61 @@ jobs:
     permissions:
       id-token: write
       contents: read
-    env:
-      ACTION: ${{ inputs.action }}
-      AWS_REGION: ${{ vars.AWS_REGION }}
-      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
-      S3_BUCKET: ${{ vars.S3_BUCKET }}
-      S3_PREFIX: ${{ vars.S3_PREFIX }}
-      INSTANCE_ID: ${{ vars.INSTANCE_ID }}
     steps:
       # 실수 방지용이다. 실제 방어는 environment production 의 deployment branch 규칙(main 만)이다.
       - name: production 작업은 main 에서만
         if: github.ref != 'refs/heads/main'
         run: |
-          echo "::error::production 작업(${ACTION})은 main 에서만 실행해요 (지금 ${GITHUB_REF})"
+          echo '::error::production 작업은 main 에서만 실행합니다.'
           exit 1
 
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
-      - name: Check production variables
+      - name: Check production secrets
+        env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_PREFIX: ${{ secrets.S3_PREFIX }}
+          INSTANCE_ID: ${{ secrets.INSTANCE_ID }}
         run: |
-          missing=""
-          for v in AWS_REGION AWS_ROLE_ARN S3_BUCKET S3_PREFIX INSTANCE_ID; do
-            [ -n "${!v:-}" ] || missing="$missing $v"
-          done
-          if [ -n "$missing" ]; then
-            echo "::error::production environment variables 가 없어요:$missing (docs/deploy-aws.md)"
-            exit 1
-          fi
-          echo "$INSTANCE_ID" | grep -Eq '^i-[0-9a-f]{8,17}$' || { echo "::error::INSTANCE_ID 형식"; exit 1; }
-          echo "$S3_BUCKET" | grep -Eq '^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$' || { echo "::error::S3_BUCKET 형식"; exit 1; }
-          echo "$S3_PREFIX" | grep -Eq '^[A-Za-z0-9._/-]+$' || { echo "::error::S3_PREFIX 형식"; exit 1; }
+          invalid() { echo "::error::production 환경 Secret 확인 필요: $1"; exit 1; }
+          [[ $AWS_REGION =~ ^[a-z]{2}-[a-z]+-[0-9]+$ ]] || invalid AWS_REGION
+          [[ $AWS_ROLE_ARN =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$ ]] || invalid AWS_ROLE_ARN
+          [[ $INSTANCE_ID =~ ^i-([0-9a-f]{8}|[0-9a-f]{17})$ ]] || invalid INSTANCE_ID
+          [[ $S3_BUCKET =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || invalid S3_BUCKET
+          [[ $S3_PREFIX =~ ^[A-Za-z0-9._/-]+$ ]] || invalid S3_PREFIX
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+          mask-aws-account-id: true
           role-session-name: argus-slack-bot-${{ github.run_id }}
-
-      - name: Caller identity
-        run: aws sts get-caller-identity --query Arn --output text
 
       - name: Preflight (status)
         id: pre
+        env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          INSTANCE_ID: ${{ secrets.INSTANCE_ID }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           deploy/ssm-run.sh status | tee status.log
           arch=$(sed -n 's/^ARCH=//p' status.log)
-          case "$arch" in arm64|x64) ;; *) echo "::error::인스턴스 아키텍처를 알 수 없어요: $arch"; exit 1 ;; esac
+          case "$arch" in arm64|x64) ;; *) echo '::error::아키텍처 확인 실패'; exit 1 ;; esac
           echo "arch=$arch" >> "$GITHUB_OUTPUT"
 
       - name: Rollback
         if: inputs.action == 'rollback'
+        env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          INSTANCE_ID: ${{ secrets.INSTANCE_ID }}
         run: |
-          set -o pipefail
+          set -euo pipefail
           deploy/ssm-run.sh rollback | tee rollback.log
-          grep -q '^ROLLBACK-OK' rollback.log
+          grep -Eq '^ROLLBACK-OK release=[0-9]{14}-[0-9a-f]{12} from=[0-9]{14}-[0-9a-f]{12}$' rollback.log
 
       - uses: actions/download-artifact@v8
         if: inputs.action == 'deploy'
@@ -149,42 +149,48 @@ jobs:
       - name: Upload bundle to S3
         id: upload
         if: inputs.action == 'deploy'
+        env:
+          ARCH: ${{ steps.pre.outputs.arch }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_PREFIX: ${{ secrets.S3_PREFIX }}
         run: |
           set -euo pipefail
           cd out
-          files=(*.tar.gz)
-          f=${files[0]}
-          sha256sum -c "$f.sha256"
-          sha=$(cut -d' ' -f1 "$f.sha256")
+          f="argus-slack-bot-${GITHUB_SHA::12}-linux-$ARCH.tar.gz"
+          sha=$(sha256sum "$f" | cut -d' ' -f1)
+          [[ $(<"$f.sha256") == "$sha  $f" ]] || { echo '::error::묶음 체크섬 불일치'; exit 1; }
           release="$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::12}"
           key="${S3_PREFIX%/}/$release/$f"
           aws s3 cp "$f" "s3://$S3_BUCKET/$key" --only-show-errors \
-            --metadata "sha256=$sha,commit=$GITHUB_SHA,run=$GITHUB_RUN_ID"
+            --metadata "sha256=$sha,commit=$GITHUB_SHA,run=$GITHUB_RUN_ID" >/dev/null 2>&1 \
+            || { echo '::error::묶음 업로드 실패'; exit 1; }
           {
             echo "release=$release"
-            echo "key=$key"
             echo "sha=$sha"
           } >> "$GITHUB_OUTPUT"
-          echo "uploaded s3://$S3_BUCKET/$key"
 
       - name: Install on instance (SSM)
         if: inputs.action == 'deploy'
         env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          INSTANCE_ID: ${{ secrets.INSTANCE_ID }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_PREFIX: ${{ secrets.S3_PREFIX }}
+          ARCH: ${{ steps.pre.outputs.arch }}
           RELEASE: ${{ steps.upload.outputs.release }}
-          KEY: ${{ steps.upload.outputs.key }}
           SHA: ${{ steps.upload.outputs.sha }}
         run: |
-          set -o pipefail
-          deploy/ssm-run.sh deploy --bucket "$S3_BUCKET" --key "$KEY" --sha256 "$SHA" \
+          set -euo pipefail
+          key="${S3_PREFIX%/}/$RELEASE/argus-slack-bot-${GITHUB_SHA::12}-linux-$ARCH.tar.gz"
+          deploy/ssm-run.sh deploy --bucket "$S3_BUCKET" --key "$key" --sha256 "$SHA" \
             --release "$RELEASE" --region "$AWS_REGION" | tee deploy.log
-          grep -q '^DEPLOY-OK' deploy.log
+          grep -q "^DEPLOY-OK release=$RELEASE " deploy.log
 
       - name: Summary
         if: always()
+        env:
+          ACTION: ${{ inputs.action }}
+          RESULT: ${{ job.status }}
         run: |
-          {
-            echo "### argus-slack-bot ${ACTION}"
-            echo '```'
-            cat status.log rollback.log deploy.log 2>/dev/null | grep -E '^(CURRENT|ARCH|SERVICE|HEALTH|HISTORY|DEPLOY-|FIRST-DEPLOY-|ROLLBACK-|STATUS-)' || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          case "$ACTION" in status|deploy|rollback) ;; *) exit 1 ;; esac
+          printf '### argus-slack-bot %s: %s\n' "$ACTION" "$RESULT" >> "$GITHUB_STEP_SUMMARY"

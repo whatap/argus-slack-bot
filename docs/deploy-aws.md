@@ -61,7 +61,7 @@ CI(`ci.yml`)는 PR 마다 두 아키텍처 묶음을 만들어 ubuntu 22.04 컨�
      - 비밀이 고객 관리형 KMS 키로 암호화돼 있으면 그 키의 `kms:Decrypt`
      - `s3:PutObject` on 백업 경로
 7. GitHub environment `production` (저장소 Settings → Environments)
-   - variables: `AWS_REGION`, `AWS_ROLE_ARN`, `S3_BUCKET`, `S3_PREFIX`, `INSTANCE_ID`
+   - 환경 Secrets: `AWS_REGION`, `AWS_ROLE_ARN`, `S3_BUCKET`, `S3_PREFIX`, `INSTANCE_ID`. 공개 실행 로그에 값이 나오는 일반 변수는 쓰지 않는다. 운영 담당자가 같은 이름의 환경 Secrets를 등록하고, 기존 변수 정리는 따로 확인한다. 값은 이슈·명령행·로그에 남기지 않는다.
    - deployment branch: `main` 만 (필수). 다른 ref 에서 돌린 실행은 그 ref 의 스크립트를 운영 서버에서 root 로 실행한다. 워크플로의 main 검사는 실수 방지용이다.
    - 선택: 저장소 OIDC 의 sub 에 ref 를 넣어 IAM trust 로도 main 만 받을 수 있다. 먼저 IAM trust 의 sub 조건에 `repo:whatap/argus-slack-bot:environment:production:ref:refs/heads/main` 을 더하고(바꾸는 동안은 기존 값도 허용), `PUT /repos/{owner}/{repo}/actions/oidc/customization/sub` 에 `{"use_default": false, "include_claim_keys": ["repo", "context", "ref"]}` 를 보낸 뒤, 배포가 되면 기존 값을 뺀다.
 
@@ -77,6 +77,15 @@ CI(`ci.yml`)는 PR 마다 두 아키텍처 묶음을 만들어 ubuntu 22.04 컨�
 
 ## 배포·상태·되돌리기
 
+실행 전 확인:
+- `status`도 공개 로그가 생긴다. 실행할 `main`의 워크플로와 SSM 출력 필터, `production`의 `main` 전용 규칙과 AWS의 OIDC 신뢰 조건을 먼저 확인한다. 안전하게 바뀌기 전의 실행을 다시 돌리지 않는다. 이미 공개된 로그는 그대로 남는다.
+- Settings → Environments → `production`에서 위 5개 이름이 모두 **환경 Secrets**에 있는지 확인한다. CLI에서는 `gh secret list -R whatap/argus-slack-bot --env production --json name`으로 이름만 본다. 워크플로의 형식 검사만으로는 같은 이름의 저장소·조직 Secret을 물려받았는지 구별할 수 없다. 하나라도 확인할 수 없으면 실행하지 않는다.
+- 서버 담당자에게 서비스의 `WorkingDirectory`가 `current`이고 systemd의 `MainPID`가 실제 앱인지, SSM 실행 주체가 `/proc/<MainPID>/cwd`를 검사할 수 있는지 확인한다. 다르면 새 판과 복구 모두 정상 판정을 받지 못하므로 배포 전에 멈춘다.
+- 운영 계정 없이 `bash deploy/test/remote-install.test.sh`, `bash deploy/test/ssm-run.test.sh`, `python3 deploy/test/workflow-output.test.py`(PyYAML 필요)를 실행한다. 셸 단계만 시험하는 마지막 검사는 실제 OIDC·AWS 동작이나 GitHub의 마스킹을 보장하지 않는다.
+- 위 조건을 확인한 뒤 `status`로 아키텍처·현재 판·서비스와 두 포트의 응답을 본다. 상태 조회가 성공해도 로그인이나 복구 가능 여부는 알 수 없다. 공개 결과에는 배포 이력이 없다.
+- 기존 서버는 담당자가 비공개로 확인한다. `current`는 현재 판의 `releases/<판>`을 가리키는 심볼릭 링크여야 한다. 일반 디렉터리나 끊어진 링크면 다운로드·재시작 전에 중단한다. `releases`, 각 대상 디렉터리와 `history` 자체에는 심볼릭 링크를 쓰지 않는다.
+- `history`의 마지막 판이 `current`와 일치하는지 확인한다. 새 배포에 실패할 때는 지금 실행 중인 판으로 복구한다. 수동 복귀 대상은 `history`에서 연속 중복을 제외한 직전 판이다. 각각 돌아갈 디렉터리가 남아 있고 설정·서비스 unit·DB가 호환되는지 확인할 수 없으면 중단한다. 첫 배포에는 복구할 판이 없다.
+
 ```sh
 gh workflow run deploy-prod.yml --ref main -f action=status     # 서버 상태만 읽기
 gh workflow run deploy-prod.yml --ref main -f action=deploy
@@ -87,13 +96,13 @@ deploy 순서:
 1. 테스트·타입·빌드 → arm64·x64 묶음 → 컨테이너 실행 확인
 2. 서버 상태 읽기(아키텍처 확인) → 맞는 묶음을 S3 로
 3. 서버(root): config.env·서비스 계정·서비스 unit 확인 → sha256 대조 → `releases/<UTC시각>-<커밋>` 에 풀기 → 묶음 검사(.env 없음, 아키텍처) → 해당 판을 `chown -R "$SERVICE_USER:$SERVICE_USER"` → 서비스 계정으로 Node 22·better-sqlite3 로드 확인. 묶음의 앱 코드(node)는 root 로 실행하지 않는다. 중단된 배포가 남긴 `*.partial` 은 이때 지운다.
-4. `current` 교체 → `chown -h`로 링크 자체의 소유자 변경 → 재시작 → 헬스체크(3000 `/` 200, 3901 `/oauth/callback` 400, 최대 60초) → 넘으면 `history` 에 기록하고 `chown "$SERVICE_USER:$SERVICE_USER"`
-5. 실패하면 직전 판으로 되돌린다. 직전 판이 헬스체크를 넘을 때만 실패한 판을 지우고, 아니면 둘 다 남긴다. Actions 로그에 재시작마다 그 이후의 서비스 로그를 30줄까지 싣는다(되돌리기까지 실패하면 두 번). 워크플로는 실패로 끝난다.
-6. 첫 배포라 되돌릴 판이 없으면(`FIRST-DEPLOY-FAILED`) 서비스는 그 판으로 계속 다시 시작한다. config.env·비밀을 고치면 뜨므로 `action=status` 로 확인한다.
+4. 전환 직전 요청한 판의 실제 디렉터리 고정 → `current` 교체 → `chown -h`로 링크 소유자 변경 → 서비스 재시작. 요청한 `releases/<판>`을 기준으로 `current`의 실제 대상과 `MainPID`의 작업 디렉터리를 각각 대조한다. 두 경로가 서로 같아도 요청한 판이 아니면 실패다. 같은 `MainPID`에서 3000 `/` 200과 3901 `/oauth/callback` 400을 두 번 연속 확인하고 각 검사 전후에 판과 PID가 일치할 때만 `history`에 기록하고 소유자를 맞춘다. 기본 20회, 검사 간격 3초다. 검사와 검사 사이에 다른 작업이 링크를 잠시 바꿨다가 되돌리는 경우까지 감지하지는 못한다. 배포 중 다른 절차로 링크나 릴리스 디렉터리를 바꾸지 않는다.
+5. 실패하면 직전 판으로 되돌린다. 직전 판이 같은 재시작·확인 절차를 통과할 때만 실패한 판을 지우고, 아니면 둘 다 남긴다. 워크플로는 실패로 끝난다. 서비스 로그와 AWS 원문은 Actions에 전달하지 않는다. 상세 진단은 서버 담당자가 비공개 경로에서 한다.
+6. 첫 배포라 되돌릴 판이 없으면(`FIRST-DEPLOY-FAILED`) 서버에서 서비스 상태와 설정을 확인한다. 재시작 요청 자체가 거부된 경우에는 자동으로 복구되지 않을 수 있다.
 
-서비스는 시작 횟수 제한 없이 5초마다 다시 시작한다(`Restart=always`, `StartLimitIntervalSec=0`). 배포·되돌리기는 재시작 전에 `systemctl reset-failed` 를 부르고, 성공 여부는 헬스체크로 정한다.
+참고 unit은 `Restart=always`, `RestartSec=5`, `StartLimitIntervalSec=0`이다. 배포·되돌리기는 매번 `systemctl reset-failed`를 먼저 시도하고, `systemctl restart`가 실패하면 이전 프로세스의 HTTP 응답으로 성공 처리하지 않는다.
 
-rollback 은 `history` 기준으로 지금 판 직전에 돌던 판으로 바꾼다. 두 번 하면 원래 판으로 돌아온다. 되돌린 판이 헬스체크를 못 넘으면 원래 판으로 돌려놓고 다시 띄운 결과를 알린다 (`ROLLBACK-FAILED release=<되돌리려던 판> restored=<원래 판> health=ok|fail`). 워크플로는 실패로 끝난다.
+수동 복귀는 `history`에 기록된 직전 판을 대상으로 똑같이 검사한다. 두 번 성공하면 원래 판으로 돌아온다. 복귀에 실패하면 원래 판을 다시 시작하고 원래 판을 기준으로 검사한다 (`ROLLBACK-FAILED release=<대상> restored=<원래 판> health=ok|fail`). 이때 워크플로는 실패로 끝난다. 공개 로그에는 정해진 형식의 결과만 남는다. 표식이 빠졌거나 예상과 다르면 실제 상태를 확인하기 전에 같은 작업을 반복하지 않는다.
 
 평소에는 워크플로의 `status`·`rollback` 을 쓴다. 서버에서 직접 해야 하면: `sudo bash /data/whatap/plugin/argus-slack-bot/current/deploy/remote-install.sh status` (또는 `rollback`). 설치 스크립트 자체라 root 로 돌린다.
 
