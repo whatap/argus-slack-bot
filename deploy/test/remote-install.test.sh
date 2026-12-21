@@ -75,11 +75,35 @@ case "$1" in
     if [ -f "$s/active" ]; then [ "${2:-}" = --quiet ] || echo active; exit 0; fi
     [ "${2:-}" = --quiet ] || echo inactive
     exit 3 ;;
+  show)
+    [ "$3 $4 $5" = '-p MainPID --value' ] || exit 1
+    [ -f "$s/active" ] || { echo 0; exit 0; }
+    rel=$(basename "$(readlink "$APP_ROOT/current")")
+    if [ -f "$s/pairs-$rel" ] && [ "$(grep -c '^systemctl show ' "$ASB_T/calls.log")" -gt 2 ]; then echo 43; exit 0; fi
+    if [ -f "$s/bounce-$rel" ]; then
+      if [ -e "$s/even" ]; then rm -f "$s/even"; echo 43; exit 0; fi
+      touch "$s/even"
+    fi
+    echo 42 ;;
   restart|start)
+    rel=$(basename "$(readlink "$APP_ROOT/current" 2>/dev/null || echo none)")
+    # 거부되거나 실제 프로세스가 교체되지 않아도 기존 판은 계속 HTTP 응답을 보낸다.
+    [ ! -f "$s/reject-$rel" ] || exit 1
+    [ ! -f "$s/stale-$rel" ] || exit 0
     rm -f "$s/active"
     if [ -f "$s/limit-hit" ]; then echo "Job for ${2:-} failed: start request repeated too quickly" >&2; exit 1; fi
-    rel=$(basename "$(readlink "$APP_ROOT/current" 2>/dev/null || echo none)")
     if [ -f "$s/crash-$rel" ]; then touch "$s/limit-hit"; exit 0; fi
+    # 재시작 중 링크가 바뀌면 새 프로세스도 요청과 다른 판에서 뜬다.
+    if [ -f "$s/redirect-$rel" ]; then ln -sfn releases/wrong "$APP_ROOT/current" || exit 1; fi
+    if [ -f "$s/replace-$rel" ]; then
+      mv "$APP_ROOT/releases/$rel" "$APP_ROOT/releases/moved" || exit 1
+      mkdir "$APP_ROOT/releases/$rel" || exit 1
+    fi
+    for pid in 42 43; do
+      mkdir -p "$PROC_ROOT/$pid"
+      ln -sfn "$(cd "$APP_ROOT/current" && pwd -P)" "$PROC_ROOT/$pid/cwd" || exit 1
+    done
+    if [ -f "$s/link-only-$rel" ]; then ln -sfn releases/wrong "$APP_ROOT/current" || exit 1; fi
     touch "$s/active" ;;
   stop) rm -f "$s/active" ;;
   reset-failed) rm -f "$s/limit-hit" ;;
@@ -97,8 +121,23 @@ for a in "$@"; do case "$a" in http://*) url=$a ;; esac; done
 rel=$(basename "$(readlink "$APP_ROOT/current" 2>/dev/null || echo none)")
 if [ -f "$ASB_T/state/bad-$rel" ]; then printf 000; exit 7; fi
 case "$url" in
-  *:3000/) printf 200 ;;
-  *:3901/oauth/callback) printf 400 ;;
+  *:3000/)
+    if [ -f "$ASB_T/state/once-$rel" ]; then
+      [ ! -e "$ASB_T/state/seen-$rel" ] || { printf 000; exit 7; }
+      touch "$ASB_T/state/seen-$rel"
+    fi
+    printf 200 ;;
+  *:3901/oauth/callback)
+    # 두 번째 응답 직전에 링크와 cwd가 함께 바뀌어도 PID와 HTTP는 그대로다.
+    if [ -f "$ASB_T/state/late-$rel" ]; then
+      if [ -f "$ASB_T/state/probed-$rel" ]; then
+        ln -sfn releases/wrong "$APP_ROOT/current" || exit 1
+        ln -sfn "$APP_ROOT/releases/wrong" "$PROC_ROOT/42/cwd" || exit 1
+        echo redirected >> "$ASB_T/calls.log"
+      fi
+      touch "$ASB_T/state/probed-$rel"
+    fi
+    printf 400 ;;
   *) printf 404 ;;
 esac
 EOF
@@ -171,7 +210,7 @@ run() {  # remote-install.sh 인자… → 출력 $T/out.log, 종료 코드 $RC.
   set +e
   (
     export PATH="$T/bin:$PATH" ASB_T="$T" APP_ROOT="${ROOT:-$T/app}" CONFIG_FILE="${CFG:-$T/app/conf/config.env}" \
-      UNIT_DIR="$T/units" HEALTH_TRIES=2 HEALTH_INTERVAL=0 KEEP_RELEASES="${KEEP:-5}"
+      UNIT_DIR="$T/units" PROC_ROOT="$T/proc" HEALTH_TRIES=2 HEALTH_INTERVAL=0 KEEP_RELEASES="${KEEP:-5}"
     [ -z "${NOCFG:-}" ] || unset CONFIG_FILE
     [ -z "${NOROOT:-}" ] || unset APP_ROOT
     bash "$SCRIPT" "$@"
@@ -216,8 +255,8 @@ chmod 640 "$T/app/conf/config.env"
 touch "$T/state/bad-r00"
 deploy r00
 check "첫 배포 실패 → 실패 표식" '[ "$RC" -ne 0 ] && grep -q "^FIRST-DEPLOY-FAILED" "$T/out.log" && grep -q "^DEPLOY-FAILED" "$T/out.log"'
-check "첫 배포 실패 → 서비스가 이 판으로 계속 재시도한다고 알림" 'grep -q "^FIRST-DEPLOY-FAILED release=r00 .*재시도" "$T/out.log"'
-check "서비스 로그는 이번 재시작 이후 30줄만" 'grep -Eq "^journalctl -u argus-slack-bot.service --since @[1-9][0-9]* -n 30 -o cat --no-pager$" "$T/calls.log"'
+check "첫 배포 실패 → 재시작 여부를 단정하지 않음" '[ -s "$T/out.log" ] && ! grep -q "계속 재시도" "$T/out.log"'
+check "서비스 로그를 공개 실행 결과로 가져오지 않음" '[ -s "$T/calls.log" ] && ! grep -q "^journalctl " "$T/calls.log"'
 
 # 정상 배포
 make_bundle r01
@@ -358,6 +397,100 @@ ROOT="$T/lnk/app"
 deploy r22
 ROOT=""
 check "APP_ROOT 의 상위가 심볼릭 링크 → 배포" '[ "$RC" -eq 0 ] && grep -q "^DEPLOY-OK release=r22" "$T/out.log"'
+
+# current 만 바뀌고 이전 판이 응답해도 성공으로 기록하지 않는다.
+make_bundle r24
+deploy r24
+check "정상 재시작은 같은 프로세스에서 연속 확인" '[ "$RC" -eq 0 ] && grep -q "HEALTH-OK attempt=2" "$T/out.log"'
+touch "$T/state/reject-r23"
+run rollback
+check "수동 복귀 재시작 거부 → 원래 판이 정상인지 확인" '[ "$RC" -ne 0 ] && [ "$(current)" = r24 ] && grep -qx "ROLLBACK-FAILED release=r23 restored=r24 health=ok" "$T/out.log"'
+# 원래 판 프로세스가 여전히 응답해도 양쪽 재시작이 거부된 경우 원복 성공으로 기록하면 안 된다.
+touch "$T/state/reject-r24"
+run rollback
+check "원래 판도 재시작 거부 → 이전 프로세스 응답을 원복 성공으로 오인하지 않음" '[ "$RC" -ne 0 ] && [ "$(current)" = r24 ] && grep -qx "ROLLBACK-FAILED release=r23 restored=r24 health=fail" "$T/out.log"'
+rm -f "$T/state/reject-r23" "$T/state/reject-r24"
+for mode in reject stale bounce once; do
+  prev=$(current)
+  name="r25-$mode"
+  make_bundle "$name"
+  touch "$T/state/$mode-$name"
+  deploy "$name"
+  check "$mode: 이전 프로세스·일시적 성공으로 배포 성공을 판정하지 않음" '[ "$RC" -ne 0 ] && ! grep -q "^DEPLOY-OK" "$T/out.log" && grep -qx "ROLLBACK-OK release=$prev failed=$name" "$T/out.log" && [ "$(current)" = "$prev" ] && [ ! -d "$T/app/releases/$name" ]'
+  rm -f "$T/state/$mode-$name"
+done
+prev=$(current)
+make_bundle r26
+touch "$T/state/bad-r26" "$T/state/reject-$prev"
+deploy r26
+check "자동 복귀도 재시작 거부 → 두 판 모두 보존" '[ "$RC" -ne 0 ] && grep -qx "ROLLBACK-FAILED release=$prev failed=r26" "$T/out.log" && [ -d "$T/app/releases/$prev" ] && [ -d "$T/app/releases/r26" ]'
+check "복구 시에도 서버 로그는 읽지 않음" '[ -s "$T/calls.log" ] && ! grep -q "^journalctl " "$T/calls.log"'
+
+# 사례마다 독립된 두 판과 이력으로 시작한다. 잘못된 성공도 다음 사례에 영향을 주지 않는다.
+direction_case() {
+  ROOT="$T/case-$1"
+  mkdir -p "$ROOT/releases/old" "$ROOT/releases/live" "$ROOT/releases/wrong"
+  ln -s releases/live "$ROOT/current"
+  printf 'old\nlive\n' > "$ROOT/history"
+  cp "$ROOT/history" "$T/before"
+  : > "$T/calls.log"
+}
+
+make_bundle next
+for action in deploy rollback; do
+  direction_case "dir-$action"
+  rm "$ROOT/current"
+  mkdir "$ROOT/current"
+  echo keep > "$ROOT/current/original"
+  if [ "$action" = deploy ]; then deploy next; else run rollback; fi
+  check "$action: current가 디렉터리면 다운로드·재시작 전에 중단" '[ "$RC" -ne 0 ] && grep -Eq "^(DEPLOY|ROLLBACK)-FAILED" "$T/out.log" && ! grep -Eq "^(aws |systemctl restart |chown )" "$T/calls.log"'
+  check "$action: current 내용과 history 보존" '[ ! -L "$ROOT/current" ] && [ "$(ls -A "$ROOT/current")" = original ] && grep -qx keep "$ROOT/current/original" && cmp -s "$T/before" "$ROOT/history"'
+done
+
+for mode in redirect link-only late pairs; do
+  direction_case "$mode"
+  touch "$T/state/$mode-next"
+  deploy next
+  check "$mode: 다른 실행 판 또는 연속 검사 사이 PID 교체 → 배포 실패, 직전 판만 기록" '[ "$RC" -ne 0 ] && grep -qx "DEPLOY-FAILED release=next" "$T/out.log" && ! grep -q "^DEPLOY-OK" "$T/out.log" && grep -qx "ROLLBACK-OK release=live failed=next" "$T/out.log" && [ "$ROOT/current" -ef "$ROOT/releases/live" ] && [ "$T/proc/42/cwd" -ef "$ROOT/releases/live" ] && [ "$(cat "$ROOT/history")" = "$(printf "old\nlive\nlive")" ]'
+  if [ "$mode" = late ]; then check "두 번째 OAuth 응답까지 도달" 'grep -qx redirected "$T/calls.log"'; fi
+  rm "$T/state/$mode-next"
+done
+
+for mode in redirect replace; do
+  direction_case "manual-$mode"
+  touch "$T/state/$mode-old"
+  run rollback
+  check "$mode: 수동 복귀 대상의 물리 디렉터리가 바뀌면 원래 판의 복구만 확인" '[ "$RC" -ne 0 ] && grep -qx "ROLLBACK-FAILED release=old restored=live health=ok" "$T/out.log" && [ "$ROOT/current" -ef "$ROOT/releases/live" ] && [ "$T/proc/42/cwd" -ef "$ROOT/releases/live" ] && cmp -s "$T/before" "$ROOT/history"'
+  rm "$T/state/$mode-old"
+done
+
+touch "$T/state/redirect-live" "$T/state/bad-old" "$T/state/bad-next"
+for action in deploy rollback; do
+  direction_case "restore-$action"
+  if [ "$action" = deploy ]; then
+    deploy next
+    check "자동 복구가 다른 판으로 향하면 실패, 새 판 보존" '[ "$RC" -ne 0 ] && grep -qx "ROLLBACK-FAILED release=live failed=next" "$T/out.log" && [ -d "$ROOT/releases/next" ]'
+  else
+    run rollback
+    check "수동 복귀 후 복구가 다른 판으로 향하면 health=fail" '[ "$RC" -ne 0 ] && grep -qx "ROLLBACK-FAILED release=old restored=live health=fail" "$T/out.log" && [ -d "$ROOT/releases/old" ]'
+  fi
+  check "$action: 복구 실패 시 기존 판·이력 보존, 성공 표식 없음" '[ -d "$ROOT/releases/live" ] && cmp -s "$T/before" "$ROOT/history" && ! grep -Eq "^(DEPLOY|ROLLBACK)-OK" "$T/out.log"'
+done
+rm "$T/state/redirect-live" "$T/state/bad-old" "$T/state/bad-next"
+
+for mode in alias escape outside history-link; do
+  direction_case "$mode"
+  case "$mode" in
+    alias) rmdir "$ROOT/releases/old"; ln -s wrong "$ROOT/releases/old" ;;
+    escape) mkdir "$ROOT/escape"; printf '../escape\nlive\n' > "$ROOT/history" ;;
+    outside) mkdir "$ROOT/live"; ln -sfn live "$ROOT/current" ;;
+    history-link) mv "$ROOT/history" "$ROOT/other"; ln -s other "$ROOT/history" ;;
+  esac
+  cp "$ROOT/history" "$T/before"
+  run rollback
+  check "$mode: 별칭·경로 이탈은 복귀 대상으로 사용하지 않음" '[ "$RC" -ne 0 ] && grep -q "^ROLLBACK-FAILED" "$T/out.log" && ! grep -Eq "^(systemctl restart |chown )" "$T/calls.log" && cmp -s "$T/before" "$ROOT/history"'
+done
+ROOT=""
 
 # 묶음의 코드는 root 로 실행하지 않는다
 check "묶음의 node 는 늘 runuser 로 서비스 계정이 실행" '[ -s "$T/node.log" ] && ! grep -qv " runuser=whatap$" "$T/node.log"'
