@@ -33,6 +33,19 @@ test("public landing labels its sample conversation and ships no internal sample
   assert.doesNotMatch(html, /<script\b[^>]*\bsrc=|<link\b[^>]*stylesheet|@import|fonts\.googleapis/);
 });
 
+test("privacy page only describes usage metrics when collection is enabled", () => {
+  const off = privacyPageHtml({ usageEnabled: false });
+  assert.doesNotMatch(off, /이용 기록|가명 식별자|180일|기능별 이용 횟수/);
+  for (const part of ["refresh token", "스레드 대화 기록", "365일", "Anthropic", "OpenAI", "백업"]) {
+    assert.ok(off.includes(part), part);
+  }
+  const on = privacyPageHtml({ usageEnabled: true });
+  assert.equal(on, privacyPageHtml());
+  assert.match(on, /이용 기록.*가명 식별자/);
+  assert.match(on, /서비스 개선.*기능별 이용 횟수/);
+  assert.match(on, /봇의 이용 기록.*180일.*앱을 제거하면.*백업하지 않습니다/);
+});
+
 test("privacy page documents OAuth tokens and separates local deletion from upstream retention", () => {
   const html = privacyPageHtml();
   assert.match(html, /refresh token/);

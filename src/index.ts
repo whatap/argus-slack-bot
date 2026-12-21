@@ -372,7 +372,7 @@ async function main() {
     installationStore: installationStore ?? undefined,
     customRoutes: [
       { path: "/", render: landingPageHtml },
-      { path: "/privacy", render: privacyPageHtml },
+      { path: "/privacy", render: () => privacyPageHtml({ usageEnabled: usage !== null }) },
       { path: "/terms", render: termsPageHtml },
       { path: "/support", render: supportPageHtml },
     ].map(({ path, render }) => ({
