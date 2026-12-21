@@ -127,8 +127,8 @@ export class WhatapOAuthClient {
     });
   }
 
-  refresh(refreshToken: string): Promise<TokenSet> {
-    return this.tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken });
+  refresh(refreshToken: string, active?: () => boolean): Promise<TokenSet> {
+    return this.tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken }, active);
   }
 
   /** refresh token 회수 (RFC 7009). 실패해도 예외를 던지지 않는다. 결과는 회수 요청이
@@ -207,8 +207,10 @@ export class WhatapOAuthClient {
     };
   }
 
-  private async tokenRequest(form: Record<string, string>): Promise<TokenSet> {
+  private async tokenRequest(form: Record<string, string>, active?: () => boolean): Promise<TokenSet> {
     const ep = await this.endpoints();
+    // 최초 탐색을 기다리는 사이 이 요청을 시작한 설치가 지워졌으면 그 자격으로 POST 를 새로 시작하지 않는다.
+    if (active && !active()) throw new LoginRequiredError();
     const res = await fetch(ep.token, {
       method: "POST",
       headers: {
@@ -300,7 +302,8 @@ export async function revokeTokensBestEffort(
 export class WhatapTokenManager {
   private readonly minRemainingMs: number;
   private readonly now: () => number;
-  private readonly inflight = new Map<string, Promise<string>>();
+  // 설치가 사라지면 그 설치에서 공유하던 갱신도 떼어 낸다. 재설치 뒤 같은 토큰이 와도 합치지 않는다.
+  private readonly inflight = new Map<string, Map<string, Promise<string>>>();
 
   constructor(
     private readonly store: WhatapLinkStore,
@@ -331,12 +334,16 @@ export class WhatapTokenManager {
     slackUserId: string,
     fn: (accessToken: string) => Promise<T>,
   ): Promise<T> {
+    const installation = this.refreshesFor(teamId);
+    const active = () => this.inflight.get(teamId) === installation;
     const token = await this.accessToken(teamId, slackUserId);
+    if (!active()) throw new LoginRequiredError();
     try {
       return await fn(token);
     } catch (err) {
-      if ((err as { status?: unknown } | null)?.status !== 401) throw err;
+      if ((err as { status?: unknown } | null)?.status !== 401 || !active()) throw err;
       const fresh = await this.accessToken(teamId, slackUserId, { forceRefresh: true });
+      if (!active()) throw new LoginRequiredError();
       return fn(fresh);
     }
   }
@@ -353,6 +360,7 @@ export class WhatapTokenManager {
 
   /** Local deletion is synchronous; remote cleanup is bounded to one revoke at a time. */
   unlinkTeam(teamId: string): number {
+    this.inflight.delete(teamId);
     const links = this.store.listTeam(teamId);
     const count = this.store.deleteTeam(teamId);
     void this.revokeLinks(links);
@@ -363,27 +371,38 @@ export class WhatapTokenManager {
     for (const link of links) await revokeTokensBestEffort(this.client, link);
   }
 
+  private refreshesFor(teamId: string): Map<string, Promise<string>> {
+    let requests = this.inflight.get(teamId);
+    if (!requests) {
+      requests = new Map();
+      this.inflight.set(teamId, requests);
+    }
+    return requests;
+  }
+
   /** 같은 사용자의 갱신이 이미 진행 중이면 그 결과를 같이 기다린다. 두 번 갱신하면
    *  먼저 끝난 쪽이 refresh token 을 회전시켜 다른 쪽이 invalid_grant 로 실패한다. */
   private refreshOnce(link: WhatapLink): Promise<string> {
     // Re-login may occur while the old exchange is still awaiting a response.
-    const key = JSON.stringify([link.teamId, link.slackUserId, link.subject, link.accessToken, link.refreshToken]);
-    const running = this.inflight.get(key);
+    const requests = this.refreshesFor(link.teamId);
+    const key = JSON.stringify([link.slackUserId, link.subject, link.accessToken, link.refreshToken]);
+    const running = requests.get(key);
     if (running) return running;
-    const p = this.refresh(link).finally(() => this.inflight.delete(key));
-    this.inflight.set(key, p);
+    const p = this.refresh(link, () => this.inflight.get(link.teamId) === requests).finally(() => requests.delete(key));
+    requests.set(key, p);
     return p;
   }
 
-  private async refresh(link: WhatapLink): Promise<string> {
+  private async refresh(link: WhatapLink, active: () => boolean): Promise<string> {
     if (!link.refreshToken) throw new LoginRequiredError();
     let tokens: TokenSet;
     try {
-      tokens = await this.client.refresh(link.refreshToken);
+      tokens = await this.client.refresh(link.refreshToken, active);
     } catch (err) {
       // invalid_grant = refresh token 만료·회수(연결된 앱에서 끊음 등). 다시 로그인해야 한다.
       // 그 밖의 실패(네트워크, 5xx, invalid_client)는 연결을 지우지 않고 그대로 올린다.
       if (err instanceof OAuthError && err.code === "invalid_grant") {
+        if (!active()) throw new LoginRequiredError();
         const replaced = this.replacedLink(link);
         if (replaced) return replaced.accessToken;
         this.store.delete(link.teamId, link.slackUserId);
@@ -391,8 +410,12 @@ export class WhatapTokenManager {
       }
       throw err;
     }
-    if (!this.store.get(link.teamId, link.slackUserId)) {
-      void revokeTokensBestEffort(this.client, tokens);
+    const current = this.store.get(link.teamId, link.slackUserId);
+    if (!current || !active()) {
+      // 늦게 도착한 토큰만 회수한다. 새 설치에도 같은 값이 저장돼 있다면 그대로 둔다.
+      if (!current || (tokens.refreshToken ? tokens.refreshToken !== current.refreshToken : tokens.accessToken !== current.accessToken)) {
+        void revokeTokensBestEffort(this.client, tokens);
+      }
       throw new LoginRequiredError();
     }
     // 갱신을 기다리는 사이 다시 로그인해 연결이 바뀌었으면 그 연결을 그대로 쓴다.

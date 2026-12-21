@@ -51,6 +51,10 @@ export class CpuTrials {
   private readonly busy = new Set<string>();
   private readonly previews = new Set<{ target: string }>();
 
+  deleteTeam(teamId: string): void {
+    for (const [key, entry] of this.pending) if (entry.teamId === teamId) this.pending.delete(key);
+  }
+
   private remember(entry: Pending, text: string): View {
     for (const [k, v] of this.pending) if (v.expires <= Date.now()) this.pending.delete(k);
     if (this.pending.size >= 200) return notice(entry.eventId ? text + "\n와탭에서 이 ID를 확인해 삭제해 주세요." : "대기 중인 요청이 많아요. 잠시 뒤 다시 시도해 주세요.");
@@ -150,6 +154,7 @@ export class CpuTrials {
         cancelled?: boolean; action?: string; succeeded?: Array<{ pcode?: number; eventId?: string }>; failed?: unknown[] | null;
         rollbackToken?: string; rollbackExpiresAt: number;
       };
+      if (!t.active()) return;
       if (op === "cancel") return data?.cancelled === true ? notice(`${title(t)} 생성을 취소했어요.`) : unknown;
       const item = data?.succeeded?.[0];
       if (data?.action !== (op === "apply" ? "create" : "delete") || !Array.isArray(data.succeeded) || data.succeeded.length !== 1 ||

@@ -427,9 +427,11 @@ async function main() {
     const privateCtx: PrivateReplyContext = { teamId: team, userId: ctx.userId, isDm: false, channel, threadTs: ctx.threadTs, say: (args) => post(args.text), client: ctx.client };
     if (command === "on") {
       // 당번의 와탭 권한으로 분석·조치하므로, 지금 쓸 수 있는 토큰이 있어야 켠다.
+      const history = threadHistory.forWorkspace(team);
       try {
         await oncall.login.manager.withAccessToken(team, ctx.userId, async () => undefined);
       } catch (err) {
+        if (!history.isActive()) return;
         if (err instanceof LoginRequiredError) {
           await sendWhatapLoginLink(oncall.login, privateCtx, ONCALL_LOGIN_LEAD);
           return;
@@ -438,6 +440,7 @@ async function main() {
         await replyPrivately(privateCtx, ":warning: 와탭 로그인 서버에 닿지 않아 자동 대응을 켜지 못했어요. 잠시 뒤 다시 보내 주세요.");
         return;
       }
+      if (!history.isActive()) return;
       oncall.owners.set(team, channel, ctx.userId);
       oncallLine({ owner: ctx.userId, step: "armed" });
       await post([`:robot_face: 자동 대응을 켰어요. 당번: <@${ctx.userId}>`, ...oncallSettingsLines(oncall.settings)].join("\n"));
@@ -462,9 +465,11 @@ async function main() {
 
   /** 이벤트 밖(타이머)에서 알림 채널에 글을 쓸 client — 그 워크스페이스의 봇 토큰(멀티는 설치 기록, 단일은 SLACK_BOT_TOKEN). */
   const slackFor = async (teamId: string): Promise<OncallSlack> => {
+    const history = threadHistory.forWorkspace(teamId);
     const token = installationStore
       ? (await installationStore.fetchInstallation({ teamId, enterpriseId: undefined, isEnterpriseInstall: false })).bot?.token
       : SLACK_SETTINGS.botToken;
+    if (!history.isActive() || !isWorkspaceActive(teamId)) throw new Error("workspace removed");
     if (!token) throw new Error(`bot token missing team=${teamId}`);
     return { chat: {
       postMessage: (args) => app.client.chat.postMessage({ ...args, token } as never),
@@ -474,24 +479,30 @@ async function main() {
 
   // 당번 토큰 유지(keep-alive). 와탭 갱신 토큰은 8시간이면 끝나고 갱신할 때마다 새로 받는다 — 알림이 오래 없어도
   // 끊기지 않게 정해 둔 주기마다 한 번씩 쓴다. 갱신이 거절되면(로그인 만료) 채널에 한 번만 알리고 당번은 그대로 둔다.
+  let keepAlive: OncallKeepAlive | undefined;
   if (oncall) {
-    new OncallKeepAlive({
+    keepAlive = new OncallKeepAlive({
       timers: systemTimers,
       everyMs: oncall.settings.keepAliveMin * 60_000,
       owners: () => oncall.owners.list().filter((o) =>
         o.teamId === oncall.source.team && o.channelId === oncall.source.channel && isWorkspaceActive(o.teamId)),
       refresh: (teamId, ownerId) => oncall.login.manager.withAccessToken(teamId, ownerId, async () => undefined),
       notifyExpired: async (o) => {
+        const history = threadHistory.forWorkspace(o.teamId);
+        if (oncallOff(o.ownerId)) return;
         const slack = await slackFor(o.teamId);
+        if (!history.isActive() || oncallOff(o.ownerId)) return;
         await slack.chat.postMessage({ channel: o.channelId,
           text: `:lock: <@${o.ownerId}> 와탭 로그인이 만료돼 자동 대응을 멈췄어요. 다시 로그인하면 이어서 해요. 그동안 새 알림에는 [분석] 버튼을 붙여요.` });
+        if (!history.isActive() || oncallOff(o.ownerId)) return;
         await sendWhatapLoginLink(oncall.login, {
           teamId: o.teamId, userId: o.ownerId, isDm: false, channel: o.channelId,
           say: (args) => slack.chat.postMessage({ channel: o.channelId, text: args.text }), client: slack,
         }, ONCALL_EXPIRED_LEAD);
       },
       log: (line) => console.log(line),
-    }).start();
+    });
+    keepAlive.start();
   }
 
   // 삭제 이벤트는 Bolt authorize 를 건너뛴다. 단일 workspace 의 신원은 미리 검증한다.
@@ -506,8 +517,16 @@ async function main() {
     singleWorkspace,
     onWorkspaceDeleted: (teamId) => {
       if (singleWorkspace?.teamId === teamId) singleWorkspace = undefined;
-      if (teamId === source?.team) entries.clear();
+      if (teamId === source?.team) {
+        entries.clear();
+        oncall?.incidents.clear();
+      }
+      isBotDm.deleteTeam(teamId);
+      keepAlive?.deleteTeam(teamId);
       dmPending?.disarm(teamId);
+      cpuTrials.deleteTeam(teamId);
+      ruleChips.deleteTeam(teamId);
+      opmChips.deleteTeam(teamId);
       // 지운 워크스페이스의 당번은 남기지 않는다(다시 설치해도 예전 당번으로 자동 대응하지 않게).
       if (oncall && oncall.owners.deleteTeam(teamId) > 0) oncallLine({ owner: "-", step: "disarmed", by: "uninstall" });
       threadHistory.deleteWorkspace(teamId);
@@ -526,9 +545,13 @@ async function main() {
         usage.purge();
         if (!target) return;
         const { day, hour } = localTime(usageTimers.now(), usage.timeZone);
-        if (hour < target.hour || !isWorkspaceActive(target.team) || !usage.claim(day)) return;
+        if (hour < target.hour || !isWorkspaceActive(target.team)) return;
+        // 발송 표시를 잡는 시점의 설치. 봇을 찾은 뒤 전송 전에 지워졌으면(다시 설치했어도) 보내지 않고 표시를 거둔다.
+        const history = threadHistory.forWorkspace(target.team);
+        if (!usage.claim(day)) return;
         try {
           const slack = await slackFor(target.team);
+          if (!history.isActive()) throw new Error("workspace removed before send");
           await slack.chat.postMessage({ channel: target.channel, text: formatUsageReport(usage.report(addDays(day, -1))) });
         } catch (err) {
           usage.release(day);
@@ -641,7 +664,7 @@ async function main() {
         return;
       }
       if (whatapLogin) {
-        await handleWhatapLoginCommand(cmd, whatapLogin, privateCtx);
+        await handleWhatapLoginCommand(cmd, whatapLogin, privateCtx, history.isActive);
         return;
       }
       await handleCommand(cmd, {
@@ -763,7 +786,6 @@ async function main() {
     // 두 턴이 동시에 만지지 않게(turn-queue.ts). DM 스레드는 이어받을 본문 대화와 같은 줄에 선다.
     const leaveTurn = await turns.enter(convKeyOf(params.inheritFrom ?? threadKey));
     const t0 = Date.now();
-    usage?.record(teamId, userId, params.usageKind ?? ((pod ?? trial) && trialDm && whatapLogin ? "rule_request" : "ask"));
     // argus 가 모르는 대화라 새 대화로 다시 물었는지. 앞 내용이 빠진 답이라는 것을 답변에 알린다.
     let startedOver = false;
     // 자동 대응: 버튼에서 뺀 자동 실행 조치안과 나머지. 답을 다 올렸을 때만(answered) 그 조치를 실행한다.
@@ -771,7 +793,8 @@ async function main() {
     let answered = false;
 
     try {
-      if (!history.isActive()) return;
+      if (!history.isActive() || !isWorkspaceActive(teamId)) return;
+      usage?.record(teamId, userId, params.usageKind ?? ((pod ?? trial) && trialDm && whatapLogin ? "rule_request" : "ask"));
       const intent = pod ?? trial;
       if (intent && trialDm && whatapLogin) {
         const login = whatapLogin;
@@ -791,6 +814,7 @@ async function main() {
         const view = target ? await cpuTrials.preview({ teamId, userId, channel, ts, active, ...target }, async (query, attempt) => {
           if (attempt > 0) {
             await client.chat.update({ channel, ts, text: "미리보기를 다시 요청하고 있어요. 아직 규칙을 저장하지 않았어요." }).catch(() => {});
+            if (!active()) throw new Error("WhaTap link changed");
           }
           return login.manager.withAccessToken(teamId, userId, accessToken => {
             if (!active()) throw new Error("WhaTap link changed");
@@ -882,6 +906,7 @@ async function main() {
           // 대화로 계속 이어지므로, 그대로 두면 매 메시지가 같은 오류로 끝난다. argus 는 대화를 읽기 전에
           // 거절하므로 실행된 것이 없다 — 저장한 대화를 버리고 새 대화로 한 번만 다시 묻는다.
           if (!conversationId || !(err instanceof ArgusStreamError) || err.code !== "NOT_FOUND") throw err;
+          if (!history.isActive() || !isWorkspaceActive(teamId)) return;
           console.warn(
             `[argus-slack-bot] argus does not know the stored conversation, starting a new one user=${userId} thread=${threadKey}`,
           );
@@ -897,6 +922,7 @@ async function main() {
         if (!creds || !anthropic) throw new Error("legacy MCP route requires user creds and LLM configuration");
         const mcpEnv = buildMcpEnv(creds);
         mcpClient = await mcpPool.acquire(userId, mcpEnv);
+        if (!history.isActive()) return;
         result = await runClaudeWithMcp(
           {
             anthropic,
@@ -906,6 +932,7 @@ async function main() {
             maxHops: MAX_TOOL_HOPS,
             system: SYSTEM_PROMPT,
             argusConversationId: state.argusConversationId,
+            active: history.isActive,
             onProgress: (snap) => {
               const now = Date.now();
               if (now - lastUpdateAt < STREAM_INTERVAL_MS) return;
@@ -1015,6 +1042,7 @@ async function main() {
           console.warn(
             `[argus-slack-bot] final chat.update failed ts=${placeholderTs} text_len=${chunks[0].length}: ${msg}`,
           );
+          if (!history.isActive()) return;
           await say({
             text: chunks[0],
             thread_ts: threadTs,
@@ -1029,6 +1057,7 @@ async function main() {
         });
       }
       for (let i = 1; i < chunks.length; i++) {
+        if (!history.isActive()) return;
         await say({
           text: chunks[i],
           thread_ts: threadTs,
@@ -1049,6 +1078,7 @@ async function main() {
         await sendWhatapLoginLink(whatapLogin, privateCtx).catch((e) =>
           console.warn(`[argus-slack-bot] login link send failed: ${String(e)}`),
         );
+        if (!history.isActive()) return;
       }
       if (placeholderTs) {
         try {
@@ -1058,7 +1088,7 @@ async function main() {
             text: errText,
           });
         } catch {
-          await say({ text: errText, thread_ts: threadTs });
+          if (history.isActive()) await say({ text: errText, thread_ts: threadTs });
         }
       } else {
         await say({ text: errText, thread_ts: threadTs });
@@ -1083,16 +1113,18 @@ async function main() {
     if (!oncall) return false;
     const { team, channel } = oncall.source;
     const { alert, root, owner, client } = run;
+    const history = threadHistory.forWorkspace(team);
     // 당번 토큰을 먼저 확인한다. 쓸 수 없으면 스레드에 당번을 불러 알리고, 사람이 이어받게 [분석] 버튼을 그대로 붙인다.
     try {
       await oncall.login.manager.withAccessToken(team, owner, async () => undefined);
     } catch (err) {
+      if (!history.isActive()) return true;
       const login = err instanceof LoginRequiredError;
       oncallLine({ root, owner, step: "skipped", reason: login ? "login-required" : "token-error" });
       await oncallTry("owner notice", root, () => client.chat.postMessage({ channel, thread_ts: root, text: login
         ? `<@${owner}> 와탭 로그인이 필요해 자동 대응을 하지 못했어요. 로그인 링크를 보냈어요. 아래 [분석] 버튼으로 누구든 이어서 분석할 수 있어요.`
         : `<@${owner}> 와탭 로그인 서버에 닿지 않아 자동 대응을 하지 못했어요. 아래 [분석] 버튼으로 누구든 이어서 분석할 수 있어요.` }));
-      if (login) {
+      if (login && history.isActive()) {
         await oncallTry("login link", root, () => sendWhatapLoginLink(oncall.login, {
           teamId: team, userId: owner, isDm: false, channel, threadTs: root,
           say: (args) => client.chat.postMessage({ channel, text: args.text, thread_ts: args.thread_ts }), client,
@@ -1100,10 +1132,12 @@ async function main() {
       }
       return false;
     }
+    if (!history.isActive()) return true;
     await client.chat.postMessage({ channel, thread_ts: root,
       text: `이벤트 시작: ${alert.start} (이벤트 시각)\n:robot_face: 자동 대응을 시작해요. 당번 <@${owner}> 권한으로 분석해요.` });
     oncallLine({ root, owner, step: "start" });
     const answered = await handle({
+      history,
       text: incidentPrompt(alert),
       pcode: Number(alert.project),
       userId: owner,
@@ -1127,6 +1161,7 @@ async function main() {
             await client.chat.postMessage({ channel, thread_ts: root,
               text: `<@${owner}> 사람이 확인해야 하는 조치안이 ${waiting}개 있어요. 위 답의 [조치 실행] 버튼은 당번만 누를 수 있어요.` });
           }
+          if (!history.isActive()) return;
           const auto = pick.auto;
           const token = auto?.payload["confirmToken"];
           if (!auto || typeof token !== "string") return;
@@ -1152,11 +1187,11 @@ async function main() {
             if (oncall.incidents.resolved(root)) await leaveForOwner("resolved", "분석하는 사이 알림이 해소되거나 닫혀 이 조치안은 자동으로 실행하지 않았어요.");
             return;
           }
-          await autoApply({ root, owner, client, chip: auto, token });
+          await autoApply({ root, owner, client, chip: auto, token, active: history.isActive });
         },
       },
     });
-    if (answered || !isWorkspaceActive(team)) return true;
+    if (answered || !history.isActive() || !isWorkspaceActive(team)) return true;
     // 분석을 끝내지 못했다(Argus 오류 등 — 오류 문장은 handle 이 남겼다). 당번을 부르고, 누구든 다시 분석할 [분석] 버튼을 붙인다.
     oncallLine({ root, owner, step: "answered", result: "failed" });
     await oncallTry("owner notice", root, () => client.chat.postMessage({ channel, thread_ts: root,
@@ -1165,7 +1200,7 @@ async function main() {
   };
 
   /** 자동 대응의 조치 실행 — [조치 실행] 버튼과 같은 호출(callOpm)·같은 결과 문장을 당번 권한으로 쓴다. */
-  const autoApply = async (run: { root: string; owner: string; client: OncallSlack; chip: ChipAction; token: string }) => {
+  const autoApply = async (run: { root: string; owner: string; client: OncallSlack; chip: ChipAction; token: string; active: () => boolean }) => {
     if (!oncall) return;
     const { team, channel } = oncall.source;
     const { root, owner, client, chip, token } = run;
@@ -1176,6 +1211,7 @@ async function main() {
       { type: "section", text: { type: "mrkdwn", text: announce } },
       { type: "section", text: { type: "mrkdwn", text: renderOpmProposal(chip.payload) } },
     ]);
+    if (!run.active()) return;
     // 실패하면 바로 당번을 부른다. 실행하지 않은 것이 확실하거나 답을 못 받은 경우는 당번만 누를 수 있는
     // [조치 실행] 버튼을 같이 둔다 — argus 는 같은 조치안을 두 번 실행하지 않고 지금 상태를 돌려준다.
     const callOwner = async (result: string, text: string, retry: boolean) => {
@@ -1188,8 +1224,16 @@ async function main() {
     try {
       ({ resp, body } = await callOpm(oncall.login, team, owner, "apply", token));
     } catch (err) {
+      if (!run.active()) {
+        // 답을 받지 못한 채 앱이 지워졌다. 글은 올리지 않고 기록만 남긴다.
+        // login-required: 인증을 얻지 못했거나 401 로 거절돼 실행되지 않았다(앱이 지워져 인증이 막힌 경우도 여기에 든다).
+        // no-answer: 그 밖의 오류. 요청이 나갔을 수 있어 실행됐는지 알 수 없다.
+        oncallLine({ root, owner, step: "auto-apply", result: "uninstalled", reason: err instanceof LoginRequiredError ? "login-required" : "no-answer" });
+        return;
+      }
       if (err instanceof LoginRequiredError) {
         await oncallTry("owner notice", root, () => callOwner("login-required", "와탭 로그인이 필요해 자동 조치를 실행하지 못했어요. 로그인 링크를 보냈어요 — 다시 연결한 뒤 아래 버튼으로 실행할 수 있어요.", true));
+        if (!run.active()) return;
         await oncallTry("login link", root, () => sendWhatapLoginLink(oncall.login, {
           teamId: team, userId: owner, isDm: false, channel, threadTs: root,
           say: (args) => client.chat.postMessage({ channel, text: args.text, thread_ts: args.thread_ts }), client,
@@ -1200,10 +1244,18 @@ async function main() {
       await callOwner("no-answer", `자동 조치의 ${OPM_NO_ANSWER.replace(/^:warning: /, "")}`, true);
       return;
     }
+    if (!run.active()) {
+      // 응답을 기다리는 사이 앱이 지워졌다. 글은 올리지 않고 와탭이 돌려준 결과만 기록으로 남긴다.
+      // 본문이 객체가 아니어도(JSON null) 기록 줄은 남긴다.
+      oncallLine({ root, owner, step: "auto-apply", result: "uninstalled", http: resp.status,
+        status: String((body?.["proposal"] as { status?: unknown } | undefined)?.status ?? "") || undefined });
+      return;
+    }
     if (!resp.ok) {
       // front 가 쓰기 허락이 없는 토큰을 막았다(실행하지 않았다). 허락받을 링크는 당번에게만 보낸다.
       if (missingScope(resp.status, resp.headers.get("www-authenticate")) !== null) {
         await oncallTry("owner notice", root, () => callOwner("insufficient-scope", "와탭 쓰기 허락이 없어 자동 조치를 실행하지 못했어요. 허락할 링크를 보냈어요 — 허락한 뒤 아래 버튼으로 실행할 수 있어요.", true));
+        if (!run.active()) return;
         await oncallTry("consent link", root, () => sendWhatapLoginLink(oncall.login, {
           teamId: team, userId: owner, isDm: false, channel, threadTs: root,
           say: (args) => client.chat.postMessage({ channel, text: args.text, thread_ts: args.thread_ts }), client,
@@ -1232,11 +1284,15 @@ async function main() {
     }
     await post(outcome.text);
     oncallLine({ root, owner, step: "auto-apply", result: "ok", status });
+    // 결과 글을 보내는 사이 앱이 지워졌으면(다시 설치했어도) 실행 시각과 에스컬레이션을 새 설치의 사건에 남기지 않는다.
+    if (!run.active()) return;
     // 실행됐다. 정해 둔 시간 안에 해소(RECOVERED)되지 않으면 당번을 부른다(해소 글이 오면 resolve 가 멈춘다).
     const minutes = oncall.settings.escalateMin;
     oncall.incidents.applied(root, minutes * 60_000, async () => {
       // 타이머에서 돈다 — 여기서 던지면 받을 곳이 없어(unhandled rejection) 봇이 끝난다. 실패는 기록만 남긴다.
       try {
+        // 지웠다 다시 설치해 같은 당번이 다시 켰으면 아래 oncallOff 로는 가려지지 않는다. 이전 설치가 건 타이머는 부르지 않는다.
+        if (!run.active()) return;
         // 그사이 자동 대응이 꺼졌거나 당번이 바뀌었으면(앱 삭제 포함) 부르지 않는다 — 멈춤 스위치는 걸려 있던 에스컬레이션도 멈춘다.
         const off = oncallOff(owner);
         if (off) {
@@ -1318,6 +1374,7 @@ async function main() {
       const owner = oncall && ruleEligible(oncall.settings.rules, alert.rule) ? oncall.owners.get(source.team, source.channel) : null;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       if (oncall && owner && oncall.incidents.claim(m.ts, owner) && await autoRespond({ alert, root: m.ts, owner, client: client as any })) return;
+      if (entries.get(m.ts) !== notice.thread) return;
       const text = `이벤트 시작: ${alert.start} (이벤트 시각)`;
       const posted = await client.chat.postMessage({ channel: source.channel, thread_ts: m.ts, text, blocks: [
         { type: "section", text: { type: "plain_text", text } },
@@ -1362,7 +1419,8 @@ async function main() {
       const settle = async (text: string, blocks?: unknown[]) => {
         if (!waiting?.ts || !history.isActive() || !isWorkspaceActive(team)) return;
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        await client.chat.update({ channel, ts: waiting.ts, text, ...(blocks ? { blocks: blocks as any } : {}) }).catch(() => {});
+        return client.chat.update({ channel, ts: waiting.ts, text, ...(blocks ? { blocks: blocks as any } : {}) })
+          .then(() => true, () => false);
       };
       let blocks = [plainSection(fallback)];
       try {
@@ -1379,9 +1437,13 @@ async function main() {
         return;
       }
       const title = `${pcode} ${job.pending ? "Pending " : ""}자동 분석`;
-      if (waiting?.ts) await settle(title, blocks);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      else await client.chat.postMessage({ channel, thread_ts: job.ts, text: title, blocks: blocks as any, unfurl_links: false, unfurl_media: false });
+      if (waiting?.ts) {
+        if (!await settle(title, blocks)) return;
+      } else {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await client.chat.postMessage({ channel, thread_ts: job.ts, text: title, blocks: blocks as any, unfurl_links: false, unfurl_media: false });
+      }
+      if (!active()) return;
       // 알림이 Slack 에 온 때(그 글의 ts)부터 답을 올린 때까지. 둘 다 Slack 쪽 시각이다.
       usage?.record(team, owner, "auto_analysis", usageTimers.now() - Number(job.ts) * 1000);
       return;
@@ -1401,14 +1463,17 @@ async function main() {
     const teamId = (body as { team_id?: string }).team_id ?? "";
     // 삭제 세대는 첫 await(봇 DM 확인) 전에 고정한다. 그 사이 삭제·재설치돼도 이 메시지는 버린다.
     const history = /^T[A-Z0-9]+$/.test(teamId) ? threadHistory.forWorkspace(teamId) : undefined;
+    if (!history || !isWorkspaceActive(teamId)) return;
     // 사용자 토큰 이벤트(user_events message.im)로 들어온, 봇이 없는 DM 은 처리하지 않는다.
     const authorizations = (body as { authorizations?: unknown }).authorizations;
     const verdict = await isBotDm({
       teamId,
       channel,
       authorizations,
+      isActive: history.isActive,
       client: client as unknown as ConversationsInfoClient,
     });
+    if (!history.isActive()) return;
     if (!verdict.ok) {
       console.warn(
         `[argus-slack-bot] ignored DM outside this bot's conversation at=${new Date().toISOString()} team=${teamId || "-"} channel=${channel || "-"} reason=${verdict.reason} auth=${authorizationKind(authorizations)}`,
@@ -1495,8 +1560,8 @@ async function main() {
       return;
     }
     await reply(`${event.pcode} 프로젝트 · ${event.start}\n내 와탭 권한으로 이벤트를 확인합니다. 결과는 본인에게만 표시됩니다.`);
-    usage?.record(teamId, userId, "alert_analysis");
     if (!active()) return;
+    usage?.record(teamId, userId, "alert_analysis");
     let blocks = [plainSection(pendingChecks)];
     try {
       blocks = await analyzeSelected(login, teamId, userId, event, active, pendingChecks, pendingNamespace(shortcut.message));
@@ -1506,12 +1571,23 @@ async function main() {
     if (active()) await send(blocks);
   });
 
+  // ACK 전의 설치를 기억한다. 같은 팀과 사용자가 재설치해도 예전 버튼 요청을 이어 가지 않는다.
+  const buttonScope = (b: { team?: { id?: string } | null; user?: { id?: string; team_id?: string } }) => {
+    const userId = b.user?.id || "";
+    const teamId = b.team?.id || b.user?.team_id || "";
+    const history = /^T[A-Z0-9]+$/.test(teamId) && isWorkspaceActive(teamId)
+      ? threadHistory.forWorkspace(teamId) : undefined;
+    const active = () => !!history?.isActive() && isWorkspaceActive(teamId);
+    return { teamId, userId, active };
+  };
+
   app.action(/^alert_analysis:(on|off):[a-zA-Z0-9_-]{16,36}:[0-9]+$/, async ({ ack, body, action, client }) => {
+    const { active } = buttonScope(body);
     await ack();
     const b = body as { team?: { id?: string }; user?: { id?: string; team_id?: string }; channel?: { id?: string };
       message?: { ts?: string; thread_ts?: string; blocks?: unknown[]; text?: string } };
     const teamId = b.team?.id, userId = b.user?.id, channel = b.channel?.id, ts = b.message?.ts;
-    if (!teamId || !userId || !ts || !channel?.startsWith("D") || !isWorkspaceActive(teamId) ||
+    if (!teamId || !userId || !ts || !channel?.startsWith("D") || !active() ||
         (b.user?.team_id && b.user.team_id !== teamId) || (b.message?.thread_ts && b.message.thread_ts !== ts)) return;
     const [, op, k, revision] = (action as { action_id: string }).action_id.split(":");
     const original = b.message?.blocks;
@@ -1527,7 +1603,9 @@ async function main() {
   });
 
   app.action(/^alert_delivery:(open|skip)$/, async ({ ack, body, action, client }) => {
+    const { active } = buttonScope(body);
     await ack();
+    if (!active()) return;
     const channel = body.channel?.id;
     if ("action_id" in action && action.action_id === "alert_delivery:skip" && channel?.startsWith("D")) {
       await client.chat.postEphemeral({ channel, user: body.user.id, text: "Slack 연결은 그대로 둬요. 알림 규칙은 [적용]을 눌러야 저장돼요." });
@@ -1535,12 +1613,13 @@ async function main() {
   });
 
   app.action(/^(cpu_trial|pending_alert):(apply|cancel|undo):[a-f0-9]{36}$/, async ({ ack, body, action, client }) => {
+    const { active: installed } = buttonScope(body);
     await ack();
     const login = whatapLogin;
     const b = body as { team?: { id?: string }; user?: { id?: string; team_id?: string }; channel?: { id?: string }; message?: { ts?: string; thread_ts?: string } };
     const teamId = b.team?.id, userId = b.user?.id, channel = b.channel?.id, ts = b.message?.ts;
     if (!login || !ARGUS_URL || !teamId || !userId || !channel?.startsWith("D") || !ts ||
-        (b.user?.team_id && b.user.team_id !== teamId) || (b.message?.thread_ts && b.message.thread_ts !== ts) || !isWorkspaceActive(teamId)) return;
+        (b.user?.team_id && b.user.team_id !== teamId) || (b.message?.thread_ts && b.message.thread_ts !== ts) || !installed()) return;
     const id = (action as { action_id?: string }).action_id ?? "";
     const history = threadHistory.forWorkspace(teamId);
     const view = await cpuTrials.click(id, { teamId, userId, channel, ts }, async (op, token, active) => {
@@ -1560,7 +1639,7 @@ async function main() {
       });
       return missingScope(resp.status, resp.headers.get("www-authenticate")) !== null ? "consent" : resp;
     });
-    if (!history.isActive() || !isWorkspaceActive(teamId)) return;
+    if (!installed()) return;
     if (typeof view === "string") {
       const say = ({ text }: { text: string }) => client.chat.postEphemeral({ channel, user: userId, text });
       if (view === "later") {
@@ -1589,7 +1668,7 @@ async function main() {
     // 결과 표시만 재시도한다. 와탭에 같은 쓰기 요청을 다시 보내지 않는다.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const update = () => client.chat.update({ channel, ts, text: view.text, blocks: blocks as any });
-    try { await update(); } catch { if (isWorkspaceActive(teamId)) await update(); }
+    try { await update(); } catch { if (installed()) await update(); }
   });
 
   // chip apply/cancel 클릭 핸들러. action_id 가 `apply_event_rule:<key>` 또는
@@ -1597,9 +1676,9 @@ async function main() {
   // 손잡이이고, 레거시 모드에서는 확인 토큰 그 자체다.
   app.action(/^(apply|cancel)_event_rule:.+$/, async (ctx) => {
     const { ack, body, client, action } = ctx;
+    const { teamId, userId, active } = buttonScope(body);
     await ack();
-
-    const userId = (body as { user?: { id?: string } }).user?.id || "";
+    if (!userId || !active()) return;
     const channel =
       (body as { channel?: { id?: string } }).channel?.id ||
       (body as { container?: { channel_id?: string } }).container?.channel_id ||
@@ -1669,17 +1748,13 @@ async function main() {
       // 와탭 로그인 모드: 미리보기를 낸 그 사용자의 토큰으로 적용한다. cookie·공용 자격증명은
       // 보지도 보내지도 않는다. argus 가 401 이면 토큰을 한 번 갱신해 다시 보낸다.
       const login = whatapLogin;
-      const teamId =
-        (body as { team?: { id?: string } }).team?.id ||
-        (body as { user?: { team_id?: string } }).user?.team_id || "";
-      if (!/^T[A-Z0-9]+$/.test(teamId) || !userId || !isWorkspaceActive(teamId)) return;
       const tellClicker = (text: string) => client.chat.postEphemeral({ channel, user: userId, text, thread_ts: threadTs });
       const entry = ruleChips.get(key);
       if (!entry) {
         // 봇이 다시 시작됐거나 오래돼 손잡이를 잊었다. 확인 토큰을 action_id 에 싣던 예전 버튼도 여기로 온다 —
         // 그 값을 토큰으로 쓰지 않는다. 눌러도 소용없는 버튼은 거두고, 누른 사람에게만 알린다.
         await setChipState(":hourglass: 더 쓸 수 없는 버튼이에요");
-        await tellClicker(":hourglass: 이 알림 규칙 버튼은 더 쓸 수 없어요(봇이 다시 시작됐거나 시간이 많이 지났어요). 같은 내용을 다시 물어봐 주세요.");
+        if (active()) await tellClicker(":hourglass: 이 알림 규칙 버튼은 더 쓸 수 없어요(봇이 다시 시작됐거나 시간이 많이 지났어요). 같은 내용을 다시 물어봐 주세요.");
         return;
       }
       if (entry.teamId !== teamId || entry.userId !== userId) {
@@ -1700,6 +1775,7 @@ async function main() {
         client,
       };
       await setChipState(pendingStatus);
+      if (!active()) return;
       try {
         resp = await login.manager.withAccessToken(teamId, userId, async (accessToken) => {
           const r = await post({ Authorization: `Bearer ${accessToken}` });
@@ -1707,8 +1783,10 @@ async function main() {
           return r;
         });
       } catch (err) {
+        if (!active()) return;
         // 적용 전에 막혔으니 버튼을 되돌려 둔다(로그인·재시도 뒤 다시 누를 수 있게).
         await setChipState(null);
+        if (!active()) return;
         if (err instanceof LoginRequiredError) {
           await sendWhatapLoginLink(login, loginCtx, loginLinkLead(err));
           return;
@@ -1731,13 +1809,16 @@ async function main() {
         return;
       }
       await setChipState(pendingStatus);
+      if (!active()) return;
       try {
         resp = await post({
           Cookie: creds.argusCookie,
           ...(ARGUS_API_TOKEN ? { "X-Argus-Token": ARGUS_API_TOKEN } : {}),
         });
       } catch (err) {
+        if (!active()) return;
         await setChipState(null);
+        if (!active()) return;
         await client.chat.postMessage({
           channel,
           thread_ts: threadTs,
@@ -1754,11 +1835,13 @@ async function main() {
       bodyJson = {};
     }
 
+    if (!active()) return;
     if (!resp.ok) {
       // front 가 쓰기 허락이 없는 토큰을 막았다(403 insufficient_scope). 아무것도 바뀌지 않았으니
       // 버튼을 되돌리고, 다시 허락받을 링크를 나에게만 보낸다. 허락한 뒤 같은 버튼을 다시 누르면 된다.
       if (whatapLogin && loginCtx && missingScope(resp.status, resp.headers.get("www-authenticate")) !== null) {
         await setChipState(null);
+        if (!active()) return;
         await sendWhatapLoginLink(whatapLogin, loginCtx, WRITE_CONSENT_LEAD);
         return;
       }
@@ -1768,6 +1851,7 @@ async function main() {
       // 만료된 확인은 다시 눌러도 소용없으니 버튼을 거둔다. 그 밖의 거절은 버튼을 되돌려 둔다.
       if (code === "token_not_found") await setChipState(`:hourglass: 만료됨 — 확인 버튼은 5분 동안만 유효해요`);
       else await setChipState(null);
+      if (!active()) return;
       await client.chat.postMessage({
         channel,
         thread_ts: threadTs,
@@ -1778,13 +1862,11 @@ async function main() {
 
     // 결과 — 무엇이(버튼의 대상 이름) 어느 프로젝트에 어떻게 됐는지. 버튼 자리는 결과 상태로 바꾼다.
     const result = describeApplyResult(op, bodyJson, chipLabel);
-    const clickTeam = (body as { team?: { id?: string } }).team?.id;
-    if (op === "apply" && clickTeam && userId && Array.isArray(bodyJson.succeeded) && bodyJson.succeeded.length > 0) {
-      usage?.record(clickTeam, userId, "rule_saved");
+    if (op === "apply" && body.team?.id && Array.isArray(bodyJson.succeeded) && bodyJson.succeeded.length > 0) {
+      usage?.record(teamId, userId, "rule_saved");
     }
     let prefs: unknown[] = [];
     if (dmPending && whatapLogin && loginCtx && message?.ts) {
-      const { teamId } = loginCtx;
       const { succeeded, failed } = bodyJson;
       const item = Array.isArray(succeeded) && succeeded.length === 1 ? succeeded[0] : undefined;
       const id = op === "apply" && bodyJson.action === "create" && (failed === null || (Array.isArray(failed) && !failed.length)) &&
@@ -1792,13 +1874,14 @@ async function main() {
       prefs = dmPending.rules.finish(key, { teamId, userId, channel, ts: message.ts, subject: whatapLogin.store.get(teamId, userId)?.subject }, id);
     }
     await setChipState(`${chipStatus(op, bodyJson)} · ${stamp()}`, prefs);
+    if (!active()) return;
     await client.chat.postMessage({
       channel,
       thread_ts: threadTs,
       text: result.text,
     });
     // 와탭 로그인 모드에서 허락이 빠져 실패했으면 다시 허락받을 링크를 나에게만 보낸다.
-    if (result.needsConsent && whatapLogin && loginCtx) {
+    if (active() && result.needsConsent && whatapLogin && loginCtx) {
       await sendWhatapLoginLink(whatapLogin, loginCtx, WRITE_CONSENT_LEAD);
     }
   });
@@ -1807,14 +1890,10 @@ async function main() {
   // 확인 토큰은 손잡이로 봇 메모리(opmChips)에서 꺼낸다. 와탭 로그인 모드에서만 그리고 처리한다.
   app.action(/^opm_action:(apply|cancel|check):[\w-]+$/, async (ctx) => {
     const { ack, body, client, action } = ctx;
+    const { teamId, userId, active } = buttonScope(body);
     await ack();
     const login = whatapLogin;
-    if (!login) return;
-    const userId = (body as { user?: { id?: string } }).user?.id || "";
-    const teamId =
-      (body as { team?: { id?: string } }).team?.id ||
-      (body as { user?: { team_id?: string } }).user?.team_id || "";
-    if (!/^T[A-Z0-9]+$/.test(teamId) || !userId || !isWorkspaceActive(teamId)) return;
+    if (!login || !userId || !active()) return;
     const m = ((action as { action_id?: string }).action_id || "").match(/^opm_action:(apply|cancel|check):([\w-]+)$/);
     if (!m) return;
     const op = m[1] as OpmOp;
@@ -1839,7 +1918,7 @@ async function main() {
           console.warn(`[argus-slack-bot] opm chip state update failed: ${(err as Error).message}`);
         }
       }
-      await tellClicker(":hourglass: 이 조치안 버튼은 더 쓸 수 없어요(봇이 다시 시작됐거나 시간이 많이 지났어요). 같은 내용을 다시 물어봐 주세요.");
+      if (active()) await tellClicker(":hourglass: 이 조치안 버튼은 더 쓸 수 없어요(봇이 다시 시작됐거나 시간이 많이 지났어요). 같은 내용을 다시 물어봐 주세요.");
       return;
     }
     if (entry.teamId !== teamId || entry.userId !== userId) {
@@ -1875,12 +1954,15 @@ async function main() {
     };
 
     await setRow(opmStatusRow(handle, OPM_PENDING[op]));
+    if (!active()) return;
     let resp: Response;
     let bodyJson: Record<string, unknown>;
     try {
       ({ resp, body: bodyJson } = await callOpm(login, teamId, userId, op, entry.token));
     } catch (err) {
+      if (!active()) return;
       await setRow(null);
+      if (!active()) return;
       if (err instanceof LoginRequiredError) {
         await sendWhatapLoginLink(login, loginCtx, loginLinkLead(err));
         return;
@@ -1893,22 +1975,26 @@ async function main() {
       });
       return;
     }
+    if (!active()) return;
     if (!resp.ok) {
       // front 가 쓰기 허락이 없는 토큰을 막았다(403 insufficient_scope). 실행하지 않았으니 버튼을 되돌리고,
       // 다시 허락받을 링크를 나에게만 보낸다. 허락한 뒤 같은 버튼을 다시 누르면 된다.
       if (missingScope(resp.status, resp.headers.get("www-authenticate")) !== null) {
         await setRow(null);
+        if (!active()) return;
         await sendWhatapLoginLink(login, loginCtx, OPM_CONSENT_LEAD);
         return;
       }
       const view = describeOpmError(op, resp.status, bodyJson, entry.title);
       if (view.row === "restore") await setRow(null);
       else await setRow(opmStatusRow(handle, `${view.status} · ${opmStamp(userId)}`, view.check));
+      if (!active()) return;
       await client.chat.postMessage({ channel, thread_ts: threadTs, text: view.text });
       return;
     }
     const outcome = describeOpmOutcome(op, bodyJson, entry.title);
     await setRow(opmStatusRow(handle, `${outcome.status} · ${opmStamp(userId)}`, outcome.check));
+    if (!active()) return;
     await client.chat.postMessage({ channel, thread_ts: threadTs, text: outcome.text });
   });
 
@@ -2006,7 +2092,7 @@ async function main() {
           say: reply,
           client: { chat: { postEphemeral: ({ text }) => reply({ text }) } },
           loginCommand: slashCommandName(SLACK_SETTINGS.commandPrefix, "login"),
-        });
+        }, history.isActive);
         return;
       }
       // 토큰 등록 방식(와탭 로그인 모드가 아님)에는 login 이 없다. 나머지는 글 명령과 같은 처리기로 간다.
@@ -2071,6 +2157,7 @@ async function main() {
 
 async function analyzeSelected(login: WhatapLoginRuntime, teamId: string, userId: string,
   event: NonNullable<ReturnType<typeof selectedEvent>>, active: () => boolean, fallback = pendingChecks, namespace?: string): Promise<unknown[]> {
+  if (!active()) throw new Error("WhaTap link changed");
   const result = await login.manager.withAccessToken(teamId, userId, accessToken => {
     if (!active()) throw new Error("WhaTap link changed");
     return runDirectToArgus({ argusDirect: { url: ARGUS_URL, apiToken: "", accessToken, engine: "go", requireComplete: true, timeouts: { totalMs: 55_000 } } }, eventQuery(event, namespace), event.pcode);
@@ -2208,6 +2295,7 @@ async function handleWhatapLoginCommand(
   cmd: ParsedCommand,
   rt: WhatapLoginRuntime,
   ctx: PrivateReplyContext,
+  active: () => boolean,
 ): Promise<void> {
   // 다시 연결하라고 안내할 때 쓰는 명령. 슬래시 명령으로 온 사람에게는 슬래시 명령으로 알려 준다.
   const login = `\`${ctx.loginCommand ?? "login"}\``;
@@ -2228,6 +2316,7 @@ async function handleWhatapLoginCommand(
       try {
         await rt.manager.accessToken(ctx.teamId, ctx.userId);
       } catch (err) {
+        if (!active()) return;
         if (err instanceof LoginRequiredError) {
           await replyPrivately(
             ctx,
@@ -2244,11 +2333,13 @@ async function handleWhatapLoginCommand(
         );
         return;
       }
+      if (!active()) return;
       await replyPrivately(ctx, `:bust_in_silhouette: 와탭 계정이 연결돼 있어요: ${link.email ?? link.subject}`);
       return;
     }
     case "logout": {
       const removed = await rt.manager.unlink(ctx.teamId, ctx.userId);
+      if (!active()) return;
       await replyPrivately(
         ctx,
         removed

@@ -65,7 +65,7 @@ const channelNotFound = () => Object.assign(new Error("An API error occurred: ch
 
 // Execute the unchanged entrypoint and its actual bound listeners, replacing only
 // boot/transport boundaries. No dotenv, sockets, MCP children, or remote APIs.
-async function fixture(t: TestContext, oauth = true, multi = true, opts: { captureErrors?: boolean; env?: Record<string, string> } = {}) {
+async function fixture(t: TestContext, oauth = true, multi = true, opts: { captureErrors?: boolean; env?: Record<string, string>; modules?: Record<string, unknown> } = {}) {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   const modules: Record<string, any> = {};
   for (const match of source.matchAll(/from\s+"(\.\/[^\"]+)"/g)) {
@@ -82,7 +82,7 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
   const publicPosts: any[] = [];
   const updates: any[] = [];
   const fetches: { url: string; init: RequestInit }[] = [];
-  let fetchReply: () => Response = () => Response.json({ succeeded: [], failed: [] });
+  let fetchReply: () => Response | Promise<Response> = () => Response.json({ succeeded: [], failed: [] });
   const warnings: string[] = [];
   const errors: string[] = [];
   // 봇이 남긴 console.log 한 줄씩(자동 대응 기록 확인용).
@@ -201,6 +201,7 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
       : { ANTHROPIC_API_KEY: "synthetic-unused", WHATAP_MCP_PATH: "/unused" }),
   };
   Object.assign(env, opts.env);
+  Object.assign(modules, opts.modules);
   const sandbox = {
     exports: {}, require: (id: string) => { assert.ok(id in modules, `unmocked import ${id}`); return modules[id]; },
     process: { env, on() {}, exit(code: number) { throw new Error(`unexpected startup exit ${code}`); } },
@@ -253,17 +254,18 @@ async function fixture(t: TestContext, oauth = true, multi = true, opts: { captu
       command: { command: name, text: "", team_id: opts.team ?? "T1", user_id: opts.user ?? "U1", channel_id: opts.channel ?? "C1" },
       respond: async (args: any) => { slashReplies.push(args); } });
   };
-  const shortcut = (message: any, override = {}, ack = async () => {}) => {
+  const shortcut = (message: any, override = {}, ack = async () => {},
+    respond = async (r: any) => { slashReplies.push(r); }) => {
     const invoke = shortcuts.get("whatap_alert_analyze");
     assert.ok(invoke, "message shortcut listener missing");
-    return invoke({ ack, client, context: { botId: "BSELF", teamId: "T1" }, respond: async (r: any) => { slashReplies.push(r); },
+    return invoke({ ack, client, context: { botId: "BSELF", teamId: "T1" }, respond,
       shortcut: { type: "message_action", team: { id: "T1" }, user: { id: "U1", team_id: "T1" }, channel: { id: "C1" },
         message, message_ts: message.ts, ...override } });
   };
   return { action, shortcut, message, incoming, mention, slash, slashReplies, commandNames: () => commands.map((entry) => entry.name), uninstall, install, request, client, privatePosts, publicPosts, updates, fetches, pending, links, history, installations, oauthClient,
     warnings, errors, errorHandler: () => errorHandler, directCalls, alertCalls, tokenRequests: () => tokenRequests,
     logs, oncallClock, oncallOwners: () => oncallOwners, usage: () => usage, usageClock,
-    replyWith: (reply: () => Response) => { fetchReply = reply; },
+    replyWith: (reply: typeof fetchReply) => { fetchReply = reply; },
     answerWith: (reply: (call: number) => any) => { directReply = reply; },
     counts: () => ({ credsLookups, argusCalls, loginCreates, infoCalls }) };
 }
@@ -375,6 +377,24 @@ test("DM Pending: only a fresh pinned Warning with matching archive origin, proj
   assert.match(JSON.stringify(f.updates.at(-1)), /oc get pods/);
   assert.doesNotMatch(JSON.stringify([f.publicPosts, f.updates]), /apply_event_rule|invalid model answer/);
   assert.equal(f.fetches.length, 0);
+});
+
+test("DM 자동 분석 대기 글을 보내는 사이 재설치되면 새 토큰을 조회하거나 갱신하지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  await f.incoming(dmToggle());
+  let refreshes = 0;
+  f.oauthClient.refresh = async () => { refreshes++; return tokens; };
+  const post = f.client.chat.postMessage;
+  f.client.chat.postMessage = async args => {
+    await f.uninstall("T1", true); await f.install(); saveLink(f, Date.now() - 1_000);
+    return post(args);
+  };
+  await f.incoming(dmPending());
+  assert.match(f.publicPosts.at(-1).text, /분석하고 있어요/);
+  assert.equal(f.tokenRequests(), 0);
+  assert.equal(refreshes, 0);
+  assert.equal(f.directCalls.length, 0);
+  assert.equal(f.updates.length, 0);
 });
 
 test("DM Pending: stopping while analyzing discards the reply and a retried older command cannot re-enable", async t => {
@@ -908,6 +928,26 @@ for (const cause of [new ArgusTimeoutError("total", 55), new ArgusStreamError("P
   });
 }
 
+test("미리보기 재시도 안내 중 재설치되면 새 연결의 토큰을 조회하거나 갱신하지 않는다", async t => {
+  const f = await fixture(t); linkU1(f);
+  f.answerWith(() => { throw new ArgusTimeoutError("total", 55); });
+  let before = -1, refreshes = 0;
+  f.oauthClient.refresh = async () => { refreshes++; return tokens; };
+  f.client.chat.update = async ({ text }) => {
+    if (/미리보기.*다시/.test(text)) {
+      before = f.tokenRequests();
+      await f.uninstall(); await f.install(); saveLink(f, Date.now() - 1_000);
+    }
+    return {};
+  };
+  await f.message(trialText);
+  assert.ok(before > 0);
+  assert.equal(f.tokenRequests(), before);
+  assert.equal(refreshes, 0);
+  assert.equal(f.directCalls.length, 1);
+  assert.equal(f.fetches.length, 0);
+});
+
 test("CPU 시험: 권한 오류는 재시도하지 않고 시간 초과가 반복돼도 두 번까지만 요청한다", async (t) => {
   const f = await fixture(t, true, true, { captureErrors: true }); linkU1(f);
   f.answerWith(() => { throw new ArgusHttpError("/v1/chat", 403, "denied"); });
@@ -1041,6 +1081,33 @@ async function duplicateTrials(t: TestContext) {
   assert.notEqual(a.ts, b.ts);
   assert.notEqual(trialButtons(a)[0].action_id, trialButtons(b)[0].action_id);
   return { f, click, preview, a, b };
+}
+
+for (const duringRead of [false, true]) {
+  test(`이전 설치의 되돌리기 버튼이 재설치한 계정의 미리보기를 막지 않는다 (응답 읽는 중 삭제=${duringRead})`, async t => {
+    const { f, click, preview, a } = await duplicateTrials(t);
+    const reinstall = async () => { await f.uninstall(); await f.install(); linkNewAccount(f); };
+    f.replyWith(() => {
+      const response = new Response();
+      t.mock.method(response, "json", async () => {
+        if (duringRead) await reinstall();
+        return { action: "create", succeeded: [{ pcode: 1234, eventId: "rule-23" }], failed: [],
+          rollbackToken: "rb_synthetic", rollbackExpiresAt: Date.now() + 60_000 };
+      });
+      return response;
+    });
+    await click(a);
+    if (!duringRead) {
+      const saved = f.updates.at(-1);
+      assert.match(trialButtons(saved)[0].action_id, /^cpu_trial:undo:/);
+      await f.uninstall("T2");
+      assert.equal(trialButtons(await preview()).length, 0, "다른 팀 삭제는 되돌리기 상태를 유지한다");
+      await reinstall();
+      await click(saved);
+    }
+    assert.equal(f.fetches.length, 1, "예전 버튼은 실행되지 않는다");
+    assert.equal(trialButtons(await preview()).length, 2);
+  });
 }
 
 test("CPU 시험: 같은 규칙의 두 미리보기를 동시에 눌러도 한 번만 적용하고 되돌린 뒤 새로 적용한다", async t => {
@@ -1241,6 +1308,8 @@ const chipMessage = () => ({
     ] },
   ],
 });
+const linkNewAccount = (f: Fixture) => f.links.save({ teamId: "T1", slackUserId: "U1", subject: "wtid-new",
+  accessToken: "synthetic-new", refreshToken: "synthetic-new-refresh", expiresAt: Date.now() + 600_000, scope: "openid whatap:read" });
 const linkU1 = (f: Awaited<ReturnType<typeof fixture>>) => f.links.save({ teamId: "T1", slackUserId: "U1", subject: "wtid-1",
   accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, expiresAt: Date.now() + 600_000, scope: "openid whatap:read whatap:write" });
 
@@ -1537,6 +1606,48 @@ test("the bot's own DM reported with the bot authorization needs no membership c
   assert.equal(f.counts().loginCreates, 1);
 });
 
+for (const delayed of [false, true]) {
+  test(`재설치한 봇은 이전 DM 검사 결과를 재사용하지 않는다 (응답 대기=${delayed})`, async t => {
+    const f = await fixture(t); linkU1(f);
+    const reinstall = async () => { await f.uninstall(); await f.install(); linkNewAccount(f); };
+    const info = f.client.conversations.info;
+    f.client.conversations.info = async args => {
+      if (delayed) await reinstall();
+      return info(args);
+    };
+    await f.message("첫 질문", { authorizations: USER_AUTHORIZATION });
+    if (!delayed) {
+      await f.uninstall("T2");
+      await f.message("같은 설치", { authorizations: USER_AUTHORIZATION });
+      assert.equal(f.counts().infoCalls, 1, "다른 팀을 지워도 이 팀의 확인은 유효하다");
+      await reinstall();
+    }
+    const before = f.counts().argusCalls;
+    f.client.conversations.info = async () => { throw channelNotFound(); };
+    await f.message("확인되지 않은 DM", { authorizations: USER_AUTHORIZATION });
+    assert.equal(f.counts().argusCalls, before);
+    assert.equal(f.usage().reportNow().todaySoFar, 0);
+  });
+}
+
+test("이전 설치에서 늦게 온 DM 참여 거절은 새 설치의 확인 결과를 덮지 않는다", { timeout: 5000 }, async t => {
+  const f = await fixture(t); linkU1(f);
+  const entered = gate(), resume = gate();
+  const info = f.client.conversations.info;
+  f.client.conversations.info = async () => { entered.resolve(); await resume.promise; throw channelNotFound(); };
+  const dm = (text: string) => f.message(text, { authorizations: USER_AUTHORIZATION });
+  const first = dm("이전 질문");
+  try {
+    await entered.promise;
+    await f.uninstall(); await f.install(); linkU1(f);
+    f.client.conversations.info = info;
+    await dm("새 질문");
+  } finally { resume.resolve(); await first; }
+  await dm("다음 질문");
+  assert.deepEqual(f.directCalls.map(c => c.text), ["새 질문", "다음 질문"]);
+  assert.equal(f.counts().infoCalls, 1, "새 설치에서 확인한 DM을 다시 조회하지 않는다");
+});
+
 test("a DM paused at the membership check cannot resume after uninstall and reinstall", { timeout: 5000 }, async (t) => {
   const f = await fixture(t);
   const entered = gate(); const release = gate();
@@ -1796,6 +1907,28 @@ test("a conversation argus no longer knows is dropped, and the question is asked
   await f.message("그 다음은?", { ts: "400.3" });
   assert.equal(f.directCalls.at(-1)?.conversationId, "conv-new", "the new conversation is the one continued from here on");
   assert.doesNotMatch(f.updates.at(-1).text, /새 대화/, "the note is for the turn that started over only");
+});
+
+test("재설치 후 도착한 NOT_FOUND는 이전 질문을 새 계정으로 다시 보내지 않는다", { timeout: 5000 }, async t => {
+  const f = await fixture(t); linkU1(f);
+  const waiting = gate();
+  f.answerWith(async call => {
+    if (call === 2) { await waiting.promise; throw conversationGone(); }
+    return fixtureAnswer({ argusConversationId: "conv-old" });
+  });
+  await f.message("첫 질문", { ts: "405.1" });
+  const pending = f.message("이전 설치의 질문", { ts: "405.2" });
+  await until(() => f.directCalls.length === 2);
+  assert.equal(f.directCalls[1].conversationId, "conv-old");
+  await f.uninstall(); await f.install();
+  linkNewAccount(f);
+  const before = f.tokenRequests();
+  waiting.resolve(); await pending;
+  assert.deepEqual(f.directCalls.map(c => c.text), ["첫 질문", "이전 설치의 질문"]);
+  assert.equal(f.tokenRequests(), before);
+  await f.message("새 질문", { ts: "405.3" });
+  assert.deepEqual(f.directCalls.at(-1), { text: "새 질문", conversationId: undefined });
+  assert.equal(f.alertCalls.at(-1)!.auth.accessToken, "synthetic-new");
 });
 
 test("a conversation that is still unknown after starting over is reported, not retried forever", { timeout: 5000 }, async (t) => {
@@ -3016,6 +3149,28 @@ test("워크스페이스나 사용자 식별자가 없는 슬래시 명령은 �
   assert.equal(f.slashReplies.length, 0);
 });
 
+for (const command of ["whoami", "logout"]) {
+  test(`계정 명령: 재설치 후에는 이전 ${command}의 답을 보내지 않는다`, async t => {
+    const f = await fixture(t);
+    saveLink(f, Date.now() - 1_000);
+    const reinstall = async () => {
+      await f.uninstall(); await f.install(); linkU1(f);
+    };
+    if (command === "whoami") {
+      f.oauthClient.refresh = async () => { await reinstall(); return tokens; };
+      await f.message(command);
+      assert.equal(f.publicPosts.length, 0);
+    } else {
+      f.oauthClient.revoke = async () => { await reinstall(); return true; };
+      await f.slash("/whatap-logout");
+      assert.equal(f.slashReplies.length, 0);
+    }
+    assert.equal(f.links.get("T1", "U1")?.subject, "wtid-1");
+    await f.slash("/whatap-whoami");
+    assert.match(f.slashReplies.at(-1).text, /wtid-1/);
+  });
+}
+
 test("/whatap-whoami·/whatap-logout 은 연결 상태를 본인에게만 알리고, 다시 연결하는 방법을 슬래시 명령으로 안내한다", { timeout: 5000 }, async (t) => {
   const f = await fixture(t);
   await f.slash("/whatap-whoami");
@@ -3116,6 +3271,37 @@ async function setupRule(f: Awaited<ReturnType<typeof fixture>>, pod: boolean) {
   return { click, apply: () => click(/:apply:|^apply_event_rule:/), message };
 }
 
+for (const button of ["alert_analysis:on:", "alert_delivery:skip", "pending_alert:apply:"]) {
+  test(`설정 버튼 ACK 도중 재설치되면 예전 버튼에 답하지 않는다 (${button})`, async t => {
+    const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+    const { message } = await setupRule(f, true);
+    const id = trialButtons(message).find((b: any) => b.action_id.startsWith(button)).action_id;
+    const before = f.tokenRequests();
+    await f.action(id, async () => { await f.uninstall(); await f.install(); linkU1(f); }, "T1", { channel: "D1", message });
+    assert.equal(f.fetches.length, 0);
+    assert.equal(f.tokenRequests(), before);
+    assert.equal(f.updates.length, 1);
+    assert.equal(f.privatePosts.length, 0);
+    assert.equal(f.usage().reportNow().todaySoFar, 0);
+  });
+}
+
+test("규칙 결과 표시 도중 재설치되면 예전 결과를 다시 보내지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  const { apply } = await setupRule(f, true);
+  let updates = 0;
+  f.client.chat.update = async () => {
+    if (++updates === 1) {
+      await f.uninstall(); await f.install(); linkU1(f);
+      throw new Error("synthetic update failure");
+    }
+    return {};
+  };
+  await apply();
+  assert.equal(f.fetches.length, 1);
+  assert.equal(updates, 1);
+});
+
 for (const pod of [false, true]) test(`Rule preferences: independent delivery & explicit analysis, pod=${pod}`, async t => {
   const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
   const { click, apply } = await setupRule(f, pod);
@@ -3164,6 +3350,23 @@ test("Rule preferences: no implied consent, no cross-owner, stale, cancelled or 
   f.replyWith(() => Response.json({ action: "create", succeeded: [{ pcode: 43, eventId: "wrong" }], failed: [] }));
   await c.apply(); await f.incoming(scopedAlert(true, 112));
   assert.equal(f.directCalls.length, 3);
+});
+
+test("DM 설정 안내를 보내는 동안 같은 계정으로 재설치하면 이전 메뉴를 갱신하지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  const post = f.client.chat.postMessage;
+  f.client.chat.postMessage = async args => {
+    const sent = await post(args);
+    await f.uninstall(); await f.install(); linkU1(f);
+    return sent;
+  };
+  const open = () => f.incoming({ ...dmToggle(), text: "알림 분석 설정" });
+  await open();
+  assert.equal(f.publicPosts.length, 1);
+  assert.equal(f.updates.length, 0);
+  f.client.chat.postMessage = post;
+  await open();
+  assert.equal(f.updates.length, 1, "재설치 뒤 새로 요청한 메뉴는 표시한다");
 });
 
 test("Rule preferences: an existing CPU alert can opt in from DM settings, only for future matches", async t => {
@@ -3247,6 +3450,614 @@ test("붙여 넣어 코드로 온 글: 알림 요청, 명령, 분석 설정을 �
   assert.equal(f.directCalls.length, 3);
   assert.ok(f.publicPosts.length > before);
 });
+
+for (const mode of ["뒷부분", "실패 시 대체 메시지", "오류 안내 재전송"]) {
+  test(`답변을 표시하는 동안 재설치되면 추가 전송을 멈춘다 (${mode})`, async t => {
+    const f = await fixture(t, true, true, { captureErrors: true }); linkU1(f);
+    f.answerWith(() => {
+      if (mode === "오류 안내 재전송") throw new Error("synthetic failure");
+      return fixtureAnswer({ text: "이전 답변\n".repeat(850) });
+    });
+    let attempts = 0;
+    f.client.chat.update = async () => {
+      attempts++;
+      await f.uninstall(); await f.install(); linkU1(f);
+      if (mode !== "뒷부분") throw new Error("synthetic update failure");
+      return {};
+    };
+    await f.message("첫 질문");
+    assert.equal(attempts, 1);
+    assert.equal(f.publicPosts.length, 1, "처리 중 안내만 보냈다");
+    assert.equal(f.usage().reportNow().todaySoFar, 0);
+  });
+}
+
+test("질문 중 만료 링크를 보내다가 재설치되면 예전 안내를 덧붙이지 않는다", async t => {
+  const f = await fixture(t, true, true, { captureErrors: true }); linkU1(f);
+  f.answerWith(() => { throw new ArgusHttpError("/v1/chat", 401, "denied"); });
+  f.oauthClient.refresh = expiredRefresh;
+  const post = f.client.chat.postMessage;
+  f.client.chat.postMessage = async args => {
+    if (/와탭 로그인 열기/.test(args.text)) { await f.uninstall(); await f.install(); linkU1(f); }
+    return post(args);
+  };
+  await f.message("내 프로젝트 보여줘");
+  assert.equal(f.counts().loginCreates, 1);
+  assert.equal(f.publicPosts.length, 2);
+  assert.equal(f.updates.length, 0);
+});
+
+test("이용 지표: 재설치 전에 줄 선 질문은 기록하지 않고 새 질문은 센다", { timeout: 5000 }, async t => {
+  const f = await fixture(t); linkU1(f);
+  const entered = gate(); const release = gate();
+  f.answerWith(async () => { entered.resolve(); await release.promise; return fixtureAnswer(); });
+  const first = f.message("내 프로젝트 보여줘");
+  await entered.promise;
+  const second = f.message("다시 보여줘", { ts: "1.1" });
+  await until(() => f.publicPosts.length === 2);
+  assert.equal(f.counts().argusCalls, 1);
+  await f.uninstall(); await f.install(); linkU1(f);
+  release.resolve(); await Promise.all([first, second]);
+  const asks = () => f.usage().report(f.usage().today()).counts.ask.day;
+  assert.equal(asks(), 0);
+  assert.equal(f.counts().argusCalls, 1);
+  await f.message("내 프로젝트 보여줘", { ts: "1.2" });
+  assert.equal(asks(), 1);
+  assert.equal(f.counts().argusCalls, 2);
+});
+
+test("이용 지표: 메시지 메뉴 안내 중 봇 권한이 취소되면 예전 요청을 세지 않는다", async t => {
+  const f = await fixture(t); linkU1(f);
+  await f.shortcut(selectedAlert(), {}, undefined, async () => {
+    await f.uninstall("T1", true); await f.install(); linkU1(f);
+  });
+  const count = () => f.usage().report(f.usage().today()).counts.alert_analysis.day;
+  assert.equal(count(), 0);
+  assert.equal(f.tokenRequests(), 0);
+  await f.shortcut(selectedAlert());
+  assert.equal(count(), 1);
+  assert.equal(f.alertCalls.length, 1);
+});
+
+test("이용 지표: 자동 분석 답을 게시하는 동안 앱을 지우면 다시 기록하지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  await f.incoming(dmToggle());
+  const update = f.client.chat.update;
+  f.client.chat.update = async (args: any) => {
+    await f.uninstall(); await f.install(); linkU1(f);
+    return update(args);
+  };
+  await f.incoming(dmPending());
+  assert.equal(f.updates.length, 1);
+  assert.equal(f.usage().report(f.usage().today()).counts.auto_analysis.day, 0);
+});
+
+test("이용 지표: Slack이 자동 분석 답을 받지 못하면 게시한 것으로 세지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: dmEnv }); linkU1(f);
+  await f.incoming(dmToggle());
+  f.client.chat.update = async () => { throw new Error("slack down"); };
+  await f.incoming(dmPending());
+  assert.equal(f.directCalls.length, 1);
+  assert.equal(f.usage().report(f.usage().today()).counts.auto_analysis.day, 0);
+});
+
+test("이용 지표: 저장 응답을 읽는 동안 재설치되면 결과와 지표를 넘기지 않는다", async t => {
+  const f = await fixture(t); linkU1(f);
+  const chip = await ruleAnswered(f);
+  const success = { action: "create", succeeded: [{ pcode: 42, eventId: "e1" }], failed: [] };
+  f.replyWith(() => new Response(new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      await f.uninstall(); await f.install(); linkU1(f);
+      controller.enqueue(new TextEncoder().encode(JSON.stringify(success)));
+      controller.close();
+    },
+  }, { highWaterMark: 0 })));
+  await f.action(chip.apply, undefined, "T1", { message: chip.message, value: chip.value });
+  const saved = () => f.usage().report(f.usage().today()).counts.rule_saved.day;
+  assert.equal(f.fetches.length, 1);
+  assert.equal(saved(), 0);
+  assert.equal(f.updates.length, 1, "제거 전 처리 중 표시만 남는다");
+  assert.equal(f.publicPosts.length, 0);
+  const fresh = await ruleAnswered(f);
+  f.replyWith(() => Response.json(success));
+  await f.action(fresh.apply, undefined, "T1", { message: fresh.message, value: fresh.value });
+  assert.equal(saved(), 1);
+});
+
+for (const [kind, preview] of [["알림 규칙", ruleAnswered], ["조치", opmAnswered]] as const) {
+  test(`${kind}: 만료 버튼을 정리하던 중 삭제하면 안내를 보내지 않는다`, async t => {
+    const f = await fixture(t); linkU1(f);
+    const chip = await preview(f);
+    await f.uninstall(); await f.install();
+    f.client.chat.update = async () => { await f.uninstall(); return {}; };
+    await f.action(chip.apply, undefined, "T1", { message: chip.message });
+    assert.equal(f.installations.getBotIdentity("T1"), null);
+    assert.equal(f.privatePosts.length, 0);
+  });
+
+  for (const result of ["접속 실패", "권한 오류", "정상 응답"]) {
+    test(`${kind}: ${result} 후 버튼 표시 중 재설치되면 결과나 로그인 링크를 새 설치에 보내지 않는다`, async t => {
+      const f = await fixture(t); linkU1(f);
+      const chip = await preview(f);
+      if (result === "접속 실패") f.replyWith(() => { throw new Error("offline"); });
+      if (result === "권한 오류") f.replyWith(() => new Response(null, { status: 403, headers: {
+        "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="whatap:write"',
+      } }));
+      const update = f.client.chat.update;
+      f.client.chat.update = async (args: any) => {
+        if (f.updates.length === 1) { await f.uninstall(); await f.install(); linkU1(f); }
+        return update(args);
+      };
+      await f.action(chip.apply, undefined, "T1", { message: chip.message });
+      assert.equal(f.updates.length, 2);
+      assert.equal(f.counts().loginCreates, 0);
+      assert.equal(f.privatePosts.length + f.publicPosts.length, 0);
+    });
+  }
+
+  test(`${kind}: 결과를 받기 전에 삭제하면 이전 버튼을 고치거나 새 메시지를 보내지 않는다`, async t => {
+    const f = await fixture(t); linkU1(f);
+    const chip = await preview(f);
+    f.replyWith(async () => { await f.uninstall(); return Response.json({}); });
+    await f.action(chip.cancel, undefined, "T1", { message: chip.message });
+    assert.equal(f.fetches.length, 1);
+    assert.equal(f.updates.length, 1);
+    assert.equal(f.privatePosts.length + f.publicPosts.length, 0);
+  });
+
+  test(`${kind}: 삭제 전에 보낸 요청의 401로 새 설치의 인증을 갱신하거나 재시도하지 않는다`, async t => {
+    const f = await fixture(t); linkU1(f);
+    const chip = await preview(f);
+    let refreshes = 0;
+    f.oauthClient.refresh = async () => { refreshes++; return tokens; };
+    f.replyWith(async () => {
+      await f.uninstall(); await f.install(); linkU1(f);
+      return new Response(null, { status: 401 });
+    });
+    await f.action(chip.apply, undefined, "T1", { message: chip.message });
+    assert.equal(f.fetches.length, 1);
+    assert.equal(refreshes, 0);
+    assert.equal(f.updates.length, 1);
+    assert.equal(f.privatePosts.length + f.publicPosts.length, 0);
+  });
+
+  test(`${kind}: 처리 중 표시가 끝나기 전에 앱을 지우면 재설치 계정으로 실행하지 않는다`, async t => {
+    const f = await fixture(t); linkU1(f);
+    const chip = await preview(f);
+    const before = f.tokenRequests();
+    f.client.chat.update = async () => {
+      await f.uninstall(); await f.install(); linkU1(f);
+      return {};
+    };
+    await f.action(chip.apply, undefined, "T1", { message: chip.message });
+    assert.equal(f.fetches.length, 0);
+    assert.equal(f.tokenRequests(), before);
+    assert.equal(f.publicPosts.length, 0);
+  });
+
+  test(`${kind}: 권한을 회수한 뒤 재설치해도 예전 버튼으로 실행할 수 없다`, async t => {
+    const f = await fixture(t); linkU1(f);
+    const chip = await preview(f);
+    await f.uninstall("T1", true); await f.install(); linkU1(f);
+    const before = f.tokenRequests();
+    for (const id of [chip.apply, chip.cancel]) await f.action(id, undefined, "T1", { message: chip.message });
+    assert.equal(f.fetches.length, 0);
+    assert.equal(f.tokenRequests(), before);
+    assert.equal(f.usage().reportNow().todaySoFar, 0);
+    const fresh = await preview(f);
+    await f.uninstall("T2");
+    await f.action(fresh.cancel, undefined, "T1", { message: fresh.message });
+    assert.equal(f.fetches.length, 1, "다른 워크스페이스를 지워도 새 버튼은 남는다");
+  });
+}
+
+for (const retry of [false, true]) {
+  test(`알림 규칙: ${retry ? "401 뒤" : "전송 전"} 인증 갱신 중 재설치되면 새 연결로 요청하지 않는다`, async t => {
+    const f = await fixture(t); linkU1(f);
+    const chip = await ruleAnswered(f);
+    if (!retry) f.links.save({ ...f.links.get("T1", "U1")!, expiresAt: 0 }, "refresh");
+    f.replyWith(() => new Response(null, { status: 401 }));
+    f.oauthClient.refresh = async () => {
+      await f.uninstall(); await f.install();
+      f.links.save({ ...tokens, teamId: "T1", slackUserId: "U1", subject: "new-login" });
+      return tokens;
+    };
+    await f.action(chip.apply, undefined, "T1", { message: chip.message });
+    assert.equal(f.links.get("T1", "U1")?.subject, "new-login");
+    assert.equal(f.fetches.length, retry ? 1 : 0);
+    assert.equal(f.privatePosts.length + f.publicPosts.length, 0);
+  });
+}
+
+test("이용 지표: 자동 대응 시작 안내 중 재설치되면 예전 알림을 새 질문으로 처리하지 않는다", async t => {
+  const f = await armed(t);
+  const post = f.client.chat.postMessage;
+  f.client.chat.postMessage = async (args: any) => {
+    if (args.text.includes("자동 대응을 시작해요")) { await f.uninstall(); await f.install(); linkU1(f); }
+    return post(args);
+  };
+  await f.incoming(serverAlert());
+  assert.equal(f.counts().argusCalls, 0);
+  assert.equal(f.usage().reportNow().todaySoFar, 0);
+  assert.equal(analyzeButtons(f).length, 0);
+});
+
+test("자동 조치: 시작 안내 중 삭제·재설치되면 예전 조치를 요청하지 않는다", async t => {
+  const f = await armed(t);
+  f.answerWith(() => fixtureAnswer({ chipActions: [serverChip()] }));
+  const post = f.client.chat.postMessage;
+  f.client.chat.postMessage = async (args: any) => {
+    if (args.text.includes("자동 조치를 실행해요")) { await f.uninstall(); await f.install(); linkU1(f); }
+    return post(args);
+  };
+  await f.incoming(serverAlert());
+  assert.ok(f.publicPosts.some(p => p.text.includes("자동 조치를 실행해요")));
+  assert.equal(f.fetches.length, 0);
+  assert.equal(f.usage().reportNow().todaySoFar, 0);
+});
+
+test("자동 조치: 실행 응답을 기다리는 사이 앱을 지우면 글은 올리지 않고 와탭이 돌려준 결과만 기록한다", async t => {
+  const f = await armed(t);
+  f.answerWith(() => fixtureAnswer({ chipActions: [serverChip()] }));
+  let posts = -1;
+  f.replyWith(async () => {
+    posts = f.publicPosts.length;
+    await f.uninstall();
+    return Response.json({ proposal: proposal("executed", { pcode: 42 }), replayed: false });
+  });
+  await f.incoming(serverAlert());
+  assert.equal(f.fetches.length, 1);
+  assert.equal(f.publicPosts.length, posts, "지운 뒤에는 결과 글을 올리지 않는다");
+  assert.deepEqual(f.logs.filter((l) => / step=auto-apply /.test(l)).map((l) => l.replace(/^.* owner=/, "owner=")),
+    ["owner=U1 step=auto-apply result=uninstalled http=200 status=executed"], "실행된 조치의 결과는 기록으로 남긴다");
+});
+
+test("자동 조치: 실행 요청이 답 없이 끝나는 사이 앱을 지우면 글은 올리지 않고 답을 받지 못한 것만 기록한다", async t => {
+  const f = await armed(t);
+  f.answerWith(() => fixtureAnswer({ chipActions: [serverChip()] }));
+  let posts = -1;
+  f.replyWith(async () => {
+    posts = f.publicPosts.length;
+    await f.uninstall();
+    throw new Error("socket hang up");
+  });
+  await f.incoming(serverAlert());
+  assert.equal(f.fetches.length, 1);
+  assert.equal(f.publicPosts.length, posts, "지운 뒤에는 실패 안내나 재시도 버튼을 올리지 않는다");
+  assert.deepEqual(f.logs.filter((l) => / step=auto-apply /.test(l)).map((l) => l.replace(/^.* owner=/, "owner=")),
+    ["owner=U1 step=auto-apply result=uninstalled reason=no-answer"], "실행됐는지 알 수 없는 조치도 기록으로 남긴다");
+});
+
+test("자동 조치: 실행 요청 앞에서 인증을 갱신하는 사이 앱을 지우면 요청을 보내지 않고 보내지 못한 것만 기록한다", async t => {
+  const f = await armed(t);
+  f.answerWith(() => fixtureAnswer({ chipActions: [serverChip()] }));
+  const post = f.client.chat.postMessage;
+  f.client.chat.postMessage = async (args: any) => {
+    // 실행 안내를 올릴 때 당번의 토큰이 만료돼 있어, 실행 요청 앞에서 갱신하게 한다.
+    if (args.text.includes("자동 조치를 실행해요")) f.links.save({ ...f.links.get("T1", "U1")!, expiresAt: 0 }, "refresh");
+    return post(args);
+  };
+  let posts = -1, refreshes = 0;
+  f.oauthClient.refresh = async () => { refreshes++; posts = f.publicPosts.length; await f.uninstall(); return tokens; };
+  await f.incoming(serverAlert());
+  assert.equal(refreshes, 1, "실행 요청 앞에서 갱신한다");
+  assert.equal(f.fetches.length, 0, "지운 설치의 조치는 보내지 않는다");
+  assert.equal(f.publicPosts.length, posts, "지운 뒤에는 로그인 안내나 재시도 버튼을 올리지 않는다");
+  assert.deepEqual(f.logs.filter((l) => / step=auto-apply /.test(l)).map((l) => l.replace(/^.* owner=/, "owner=")),
+    ["owner=U1 step=auto-apply result=uninstalled reason=login-required"], "보내지 못한 조치도 기록으로 남긴다");
+});
+
+test("자동 조치: 앱을 지운 뒤 받은 실행 응답의 본문이 null 이어도 기록은 남는다", async t => {
+  const f = await armed(t);
+  f.answerWith(() => fixtureAnswer({ chipActions: [serverChip()] }));
+  let posts = -1;
+  f.replyWith(async () => { posts = f.publicPosts.length; await f.uninstall(); return Response.json(null); });
+  await f.incoming(serverAlert());
+  assert.equal(f.fetches.length, 1);
+  assert.equal(f.publicPosts.length, posts, "지운 뒤에는 글을 올리지 않는다");
+  assert.deepEqual(f.logs.filter((l) => / step=auto-apply /.test(l)).map((l) => l.replace(/^.* owner=/, "owner=")),
+    ["owner=U1 step=auto-apply result=uninstalled http=200"]);
+});
+
+test("자동 조치: 결과 대기 중 앱을 지우면 새 설치에 이전 결과나 재시도 버튼이 남지 않는다", async t => {
+  const f = await armed(t);
+  f.answerWith(() => fixtureAnswer({ chipActions: [serverChip()] }));
+  f.replyWith(async () => {
+    await f.uninstall(); await f.install(); linkU1(f);
+    return new Response(null, { status: 403, headers: {
+      "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="whatap:write"',
+    } });
+  });
+  await f.incoming(serverAlert());
+  assert.equal(f.fetches.length, 1);
+  assert.equal(f.publicPosts.flatMap(p => opmButtons(p.blocks ?? [])).length, 0);
+  assert.equal(f.counts().loginCreates, 0);
+});
+
+test("레거시 규칙: 처리 중 표시를 기다리다가 앱을 지우면 전송하지 않는다", async t => {
+  const f = await fixture(t, false, false);
+  f.client.chat.update = async () => { await f.uninstall(); return {}; };
+  await f.action("apply_event_rule:ct_live", undefined, "T1", { message: chipMessage() });
+  assert.equal(f.fetches.length, 0);
+  assert.equal(f.publicPosts.length, 0);
+});
+
+test("자동 대응: 인증 갱신 중 앱을 지우면 새 당번이나 로그인 링크를 만들지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: oncallEnv }); linkU1(f);
+  f.links.save({ ...f.links.get("T1", "U1")!, expiresAt: 0 }, "refresh");
+  f.oauthClient.refresh = async () => {
+    await f.uninstall(); await f.install(); linkU1(f);
+    return tokens;
+  };
+  await say(f, "자동 대응 켜기");
+  assert.equal(f.oncallOwners().get("T1", "C1"), null);
+  assert.equal(f.counts().loginCreates, 0);
+  assert.equal(f.publicPosts.length + f.privatePosts.length, 0);
+});
+
+for (const phase of ["권한 안내", "자동 분석 실패"] as const) {
+  test(`자동 대응: ${phase} 도중 다시 설치하면 알림 버튼과 로그인 링크를 추가하지 않는다`, async t => {
+    const f = await armed(t, oncallEnv, { captureErrors: true });
+    f.answerWith(() => {
+      if (phase === "자동 분석 실패") throw new Error("offline");
+      return fixtureAnswer({ chipActions: [serverChip()] });
+    });
+    f.replyWith(() => new Response(null, { status: 403, headers: {
+      "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="whatap:write"',
+    } }));
+    const post = f.client.chat.postMessage;
+    f.client.chat.postMessage = async (args: any) => {
+      if (args.text.includes("<@U1>") && !args.text.includes("자동 대응을 시작")) {
+        await f.uninstall(); await f.install();
+      }
+      return post(args);
+    };
+    await f.incoming(serverAlert());
+    assert.equal(f.links.get("T1", "U1"), null);
+    assert.equal(f.counts().loginCreates, 0);
+    assert.equal(analyzeButtons(f).length, 0);
+  });
+}
+
+test("자동 대응: 제거한 설치의 알림 타이머는 같은 당번이 다시 켜도 남지 않는다", async t => {
+  const f = await armed(t, { ...oncallEnv, ONCALL_ESCALATE_MIN: "15" });
+  await autoApplied(f);
+  assert.equal(escalations(f).length, 1);
+  await f.uninstall("T2");
+  assert.equal(escalations(f).length, 1);
+  await f.uninstall(); await f.install(); linkU1(f);
+  await say(f, "자동 대응 켜기");
+  assert.equal(escalations(f).length, 0);
+  const before = f.publicPosts.length;
+  await f.oncallClock.advance(15 * 60_000);
+  assert.equal(f.publicPosts.length, before);
+});
+
+test("자동 대응: 조치 결과 글을 보내는 사이 재설치되면 다시 받은 알림에 조치 시각과 알림 타이머를 남기지 않는다", { timeout: 5000 }, async t => {
+  const f = await armed(t, { ...oncallEnv, ONCALL_ESCALATE_MIN: "15" });
+  f.answerWith(() => fixtureAnswer({ text: "디스크 사용률이 높아요.", chipActions: [serverChip()] }));
+  f.replyWith(() => Response.json({ proposal: proposal("executed", { pcode: 42 }), replayed: false }));
+  const sending = gate(), resume = gate();
+  const post = f.client.chat.postMessage;
+  f.client.chat.postMessage = async (args: any) => {
+    if (/에서 실행했어요/.test(String(args.text))) { sending.resolve(); await resume.promise; }
+    return post(args);
+  };
+  const start = serverAlert();
+  const first = f.incoming(start);
+  try {
+    await sending.promise;
+    await f.uninstall(); await f.install(); linkU1(f);
+    await say(f, "자동 대응 켜기");
+    // 새 설치가 같은 원본 알림을 다시 받는다. 이번 분석에는 조치안이 없다.
+    f.answerWith(() => fixtureAnswer());
+    await f.incoming(start);
+  } finally { resume.resolve(); await first; }
+  assert.equal(f.counts().argusCalls, 2, "새 설치가 같은 알림을 새 사건으로 다시 분석했다");
+  assert.equal(f.fetches.length, 1, "조치는 이전 설치에서 한 번만 실행했다");
+  assert.equal(f.logs.filter((l) => / owner=U1 step=auto-apply result=ok/.test(l)).length, 1, "이전 설치에서 실행한 조치의 기록 줄은 남긴다");
+  const timers = escalations(f).length;
+  const before = f.publicPosts.length;
+  await f.oncallClock.advance(15 * 60_000);
+  const calls = f.publicPosts.slice(before).map((p) => String(p.text));
+  await f.incoming(serverAlert(laterTs(start.ts, 100), { status: "off", off: "1795003656611", title: "RECOVERED: test-rule", level: "Info", message: "RECOVERED" }));
+  const recovered = String(f.publicPosts.at(-1)?.text);
+  assert.match(recovered, /^RECOVERED: /);
+  assert.deepEqual({ timers, calls, afterApply: /자동 조치 후/.test(recovered) }, { timers: 0, calls: [], afterApply: false },
+    "새 설치에서 실행하지 않은 조치의 시각·알림 타이머·당번 호출을 새 사건에 남기지 않는다");
+});
+
+test("자동 대응: 실행을 기다리던 알림 타이머는 재설치 뒤 같은 당번이 다시 켜도 당번을 부르지 않는다", async t => {
+  const f = await armed(t, { ...oncallEnv, ONCALL_ESCALATE_MIN: "15" });
+  const setTimer = f.oncallClock.setTimeout;
+  const waiting: (() => unknown)[] = [];
+  f.oncallClock.setTimeout = (fn, ms) => { waiting.push(fn); return setTimer(fn, ms); };
+  await autoApplied(f);
+  assert.equal(waiting.length, 1, "자동 조치 뒤 건 알림 타이머 하나");
+  await f.uninstall(); await f.install(); linkU1(f);
+  await say(f, "자동 대응 켜기");
+  const before = f.publicPosts.length;
+  await waiting[0]();
+  assert.deepEqual(f.publicPosts.slice(before).map((p) => String(p.text)), [], "지운 설치가 건 타이머는 새 설치에서 당번을 부르지 않는다");
+});
+
+test("자동 대응: 조치 결과 글을 보내는 사이 다른 팀을 지우면 알림 타이머가 당번을 한 번 부른다", { timeout: 5000 }, async t => {
+  const f = await armed(t, { ...oncallEnv, ONCALL_ESCALATE_MIN: "15" });
+  f.answerWith(() => fixtureAnswer({ text: "디스크 사용률이 높아요.", chipActions: [serverChip()] }));
+  f.replyWith(() => Response.json({ proposal: proposal("executed", { pcode: 42 }), replayed: false }));
+  const sending = gate(), resume = gate();
+  const post = f.client.chat.postMessage;
+  f.client.chat.postMessage = async (args: any) => {
+    if (/에서 실행했어요/.test(String(args.text))) { sending.resolve(); await resume.promise; }
+    return post(args);
+  };
+  const start = serverAlert();
+  const first = f.incoming(start);
+  try {
+    await sending.promise;
+    await f.uninstall("T2");
+  } finally { resume.resolve(); await first; }
+  assert.deepEqual(escalations(f).map((p) => p.ms), [15 * 60_000], "이 팀에서 실행한 조치에는 알림 타이머를 건다");
+  const before = f.publicPosts.length;
+  await f.oncallClock.advance(15 * 60_000);
+  await f.oncallClock.advance(3 * 60 * 60_000);
+  assert.deepEqual(f.publicPosts.slice(before).map((p) => [p.thread_ts, p.text]),
+    [[start.ts, "<@U1> 자동 조치 후 15분이 지났는데 아직 해소되지 않았어요. 확인이 필요해요."]], "당번을 한 번 부른다");
+});
+
+test("이용 지표: 전송할 봇을 찾는 사이 재설치되면 예전 설치로 보고하지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: { USAGE_REPORT_TARGET: "T1:C9", USAGE_REPORT_HOUR: "0" } });
+  const fetch = f.installations.fetchInstallation.bind(f.installations);
+  f.installations.fetchInstallation = async (...args) => {
+    const previous = await fetch(...args);
+    await f.uninstall(); await f.install();
+    return previous;
+  };
+  await f.usageClock.advance(5 * 60_000);
+  assert.equal(f.publicPosts.length, 0);
+  f.installations.fetchInstallation = fetch;
+  await f.usageClock.advance(5 * 60_000);
+  assert.equal(f.publicPosts.length, 1);
+});
+
+const usageReportEnv = { USAGE_REPORT_TARGET: "T1:C9", USAGE_REPORT_HOUR: "0" };
+const usageReports = (f: Awaited<ReturnType<typeof fixture>>) => f.publicPosts.filter((p: any) => p.channel === "C9");
+
+/**
+ * 보고를 보낼 봇을 찾은 바로 뒤, tick 이 전송을 시작하기 전에 race 를 한 번 끼운다. 봇을 찾는 쪽은 설치 조회가 끝나면
+ * 토큰을 읽고 곧바로(같은 턴에) 설치를 검사해 돌려준다. 토큰을 읽을 때 미뤄 둔 race 는 그 검사 뒤, 호출자가 이어받기 전에 돈다.
+ */
+function afterBotLookup(f: Awaited<ReturnType<typeof fixture>>, race: () => Promise<unknown>) {
+  const fetch = f.installations.fetchInstallation.bind(f.installations);
+  let raced: Promise<unknown> | undefined;
+  f.installations.fetchInstallation = async (...args) => {
+    const found = await fetch(...args);
+    f.installations.fetchInstallation = fetch;
+    let armed = true;
+    return new Proxy(found, { get(target, key) {
+      if (key === "bot" && armed) { armed = false; queueMicrotask(() => { raced = race(); }); }
+      return (target as any)[key];
+    } });
+  };
+  return async () => { assert.ok(raced, "봇을 찾은 뒤 race 가 한 번 일어났다"); await raced; };
+}
+
+test("이용 지표: 단일 설치에서 보고 전송 직전에 앱이 지워지면 보내지 않고 발송 표시를 거둔다", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-report-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { ...usageReportEnv, USAGE_METRICS_DB: join(dir, "usage.db") };
+  const f = await fixture(t, true, false, { env });
+  // tick 이 봇 토큰을 받아 전송을 시작하기 전에 삭제 이벤트가 먼저 처리된다.
+  const tick = f.usageClock.advance(5 * 60_000);
+  await f.uninstall();
+  await tick;
+  assert.equal(usageReports(f).length, 0, "지운 설치로 보고하지 않는다");
+  assert.ok(f.warnings.some((w: string) => /daily report failed: workspace removed before send/.test(w)), "전송 직전 확인에서 멈췄다");
+  await f.usageClock.advance(5 * 60_000);
+  assert.equal(usageReports(f).length, 0, "지운 봇은 다음 차례에도 보내지 않는다");
+  // 단일 설치는 다시 띄워야 유효해진다. 같은 지표 DB 로 다시 띄운 봇이 그날 보고를 한 번만 올린다(발송 표시가 풀려 있다).
+  const g = await fixture(t, true, false, { env });
+  await g.usageClock.advance(5 * 60_000);
+  assert.equal(usageReports(g).length, 1, "발송 표시가 풀려 다음 차례에 올린다");
+  await g.usageClock.advance(5 * 60_000);
+  assert.equal(usageReports(g).length, 1);
+});
+
+test("이용 지표: 봇을 찾은 직후 지웠다 다시 설치하면 예전 설치로 보고하지 않고 새 설치로 한 번만 보고한다", async t => {
+  const f = await fixture(t, true, true, { env: usageReportEnv });
+  const raced = afterBotLookup(f, () => Promise.all([f.uninstall(), f.install()]));
+  await f.usageClock.advance(5 * 60_000);
+  await raced();
+  assert.equal(usageReports(f).length, 0, "지운 설치로 보고하지 않는다");
+  assert.ok(f.warnings.some((w: string) => /daily report failed: workspace removed before send/.test(w)), "전송 직전 확인에서 멈췄다");
+  await f.usageClock.advance(5 * 60_000);
+  assert.equal(usageReports(f).length, 1, "새 설치로 한 번 보고한다");
+  await f.usageClock.advance(5 * 60_000);
+  assert.equal(usageReports(f).length, 1);
+});
+
+test("이용 지표: 봇을 찾은 직후 앱이 지워지면 보내지 않고 다시 설치한 뒤에 한 번 보고한다", async t => {
+  const f = await fixture(t, true, true, { env: usageReportEnv });
+  const raced = afterBotLookup(f, () => f.uninstall());
+  await f.usageClock.advance(5 * 60_000);
+  await raced();
+  assert.equal(usageReports(f).length, 0, "지운 설치로 보고하지 않는다");
+  assert.ok(f.warnings.some((w: string) => /daily report failed: workspace removed before send/.test(w)), "전송 직전 확인에서 멈췄다");
+  await f.usageClock.advance(5 * 60_000);
+  assert.equal(usageReports(f).length, 0, "지워진 동안에는 보내지 않는다");
+  await f.install();
+  await f.usageClock.advance(5 * 60_000);
+  assert.equal(usageReports(f).length, 1, "발송 표시가 풀려 다시 설치한 뒤 한 번 보고한다");
+  await f.usageClock.advance(5 * 60_000);
+  assert.equal(usageReports(f).length, 1);
+});
+
+test("이용 지표: 봇을 찾은 직후 다른 워크스페이스가 지워져도 한 번 보고하고 다음 차례에 또 보내지 않는다", async t => {
+  const f = await fixture(t, true, true, { env: usageReportEnv });
+  const raced = afterBotLookup(f, () => f.uninstall("T2"));
+  await f.usageClock.advance(5 * 60_000);
+  await raced();
+  assert.equal(usageReports(f).length, 1);
+  await f.usageClock.advance(5 * 60_000);
+  assert.equal(usageReports(f).length, 1);
+});
+
+for (const rearmDuringRefresh of [true, false]) {
+  test(`이전 당번 갱신 중 재설치하면 새 설치의 만료 안내와 섞이지 않는다 (즉시 재지정=${rearmDuringRefresh})`, { timeout: 5000 }, async t => {
+    const f = await armed(t);
+    saveLink(f, Date.now() - 1_000);
+    const started = gate(), resume = gate();
+    f.oauthClient.refresh = async () => { started.resolve(); await resume.promise; return tokens; };
+    const tick = f.oncallClock.advance(60 * 60_000);
+    await started.promise;
+    await f.uninstall(); await f.install();
+    linkNewAccount(f);
+    if (rearmDuringRefresh) await say(f, "자동 대응 켜기");
+    resume.resolve(); await tick;
+    assert.equal(expiryNotices(f).length, 0, "지운 설치의 갱신 결과로 새 당번을 부르지 않는다");
+    assert.equal(f.counts().loginCreates, 0);
+    if (!rearmDuringRefresh) await say(f, "자동 대응 켜기");
+    assert.equal(f.oncallOwners().get("T1", "C1"), "U1");
+    f.links.delete("T1", "U1");
+    await f.oncallClock.advance(2 * 60 * 60_000);
+    assert.equal(expiryNotices(f).length, 1, "새 설치의 첫 만료는 한 번만 알린다");
+    assert.equal(f.counts().loginCreates, 1);
+  });
+}
+
+test("이전 설치의 만료 안내가 같은 당번의 새 설치에서 첫 안내를 막지 않는다", async t => {
+  const f = await armed(t);
+  f.links.delete("T1", "U1");
+  await f.oncallClock.advance(60 * 60_000);
+  assert.equal(expiryNotices(f).length, 1);
+  await f.uninstall("T1", true); await f.install(); linkU1(f);
+  await say(f, "자동 대응 켜기");
+  f.links.delete("T1", "U1");
+  await f.oncallClock.advance(2 * 60 * 60_000);
+  assert.equal(expiryNotices(f).length, 2);
+  assert.equal(f.counts().loginCreates, 2);
+});
+
+for (const during of ["갱신", "만료 안내"]) {
+  test(`당번 ${during} 도중 재설치되면 새 설치에 로그인 링크를 보내지 않는다`, async t => {
+    const f = await armed(t);
+    saveLink(f, Date.now() - 1_000);
+    const post = f.client.chat.postMessage;
+    f.client.chat.postMessage = async (args: any) => {
+      if (during === "만료 안내") { await f.uninstall(); await f.install(); }
+      return post(args);
+    };
+    f.oauthClient.refresh = async () => {
+      if (during === "만료 안내") return expiredRefresh();
+      await f.uninstall(); await f.install(); linkU1(f);
+      return tokens;
+    };
+    await f.oncallClock.advance(60 * 60_000);
+    assert.equal(f.oncallOwners().get("T1", "C1"), null);
+    assert.equal(f.counts().loginCreates, 0);
+    assert.equal(f.publicPosts.length, during === "갱신" ? 0 : 1);
+  });
+}
 
 test("이용 지표: 사람이 쓴 기능만 세고, USAGE_ADMINS 에 있는 사람만 DM 에서 '지표'로 본다", async t => {
   const f = await fixture(t, true, true, { env: { USAGE_ADMINS: "T1:U1" } }); linkU1(f);
@@ -3411,3 +4222,123 @@ test("DM 자동 분석 답: 해결 스크립트는 복사할 코드 블록으로
   assert.doesNotMatch(blocked, /oc delete|rich_text/);
   assert.match(blocked, /표시하지 않았어요/);
 });
+
+/**
+ * 레거시 MCP 경로(와탭 로그인 없음, ARGUS_URL·ARGUS_API_TOKEN 없음)의 봇. HTTP 다중 워크스페이스는 와탭 로그인 없이는
+ * 뜨지 않으므로, 다시 설치하거나 다른 워크스페이스를 지우는 테스트는 Socket Mode 다중 워크스페이스로 띄운다(`multi`).
+ * 실제 MCP·LLM 대신 횟수를 세는 대역을 쓴다. 모델 대역은 불린 뒤 `next()` 를 기다렸다가, 실제 루프가 다음 요청 앞에서
+ * 하듯 설치 확인을 보고 꺼져 있으면 같은 오류를 던진다. `lastHop` 이면 마지막 모델 응답을 기다리는 사이 지워진 경우다.
+ * 실제 루프는 답을 받은 뒤에는 다시 확인하지 않으므로, 대역도 던지지 않고 답을 돌려준다.
+ */
+async function legacyMcp(t: TestContext, multi = false, lastHop = false) {
+  const calls = { acquired: 0, released: 0, model: 0, active: [] as unknown[] };
+  const connecting = gate(), connected = gate<unknown>(), looping = gate(), step = gate();
+  const f = await fixture(t, false, multi, { captureErrors: true,
+    env: { ARGUS_URL: "", ARGUS_API_TOKEN: "", ...(multi ? { SLACK_TRANSPORT: "socket", SLACK_APP_TOKEN: "synthetic-app" } : {}) },
+    modules: {
+      "./mcp-pool.js": { McpClientPool: class {
+        async acquire() { calls.acquired++; connecting.resolve(); return connected.promise; }
+        release() { calls.released++; }
+      } },
+      "./claude-loop.js": { runClaudeWithMcp: async (cfg: { active?: () => boolean }) => {
+        calls.model++; looping.resolve(); await step.promise;
+        const live = cfg.active?.();
+        calls.active.push(live);
+        if (live === false && !lastHop) throw new Error("workspace removed");
+        return fixtureAnswer();
+      } },
+    } });
+  const shown = () => f.publicPosts.length + f.updates.length;
+  return { f, calls, shown, connecting: connecting.promise, connect: () => connected.resolve({}), looping: looping.promise, next: () => step.resolve() };
+}
+/** 다중 워크스페이스 fixture 에서 T1 을 지웠다 다시 설치한다. 두 일이 실제로 일어났는지도 본다. */
+async function removeAndReinstall(f: Fixture) {
+  await f.uninstall();
+  assert.equal(f.installations.getBotIdentity("T1"), null, "설치가 실제로 지워졌다");
+  await f.install();
+  assert.ok(f.installations.getBotIdentity("T1"), "다시 설치됐다");
+}
+
+test("레거시 MCP: 연결을 기다리는 사이 앱이 지워지면 모델을 부르지 않고 연결을 반환한다", async t => {
+  const { f, calls, shown, connecting, connect, next } = await legacyMcp(t);
+  const turn = f.message("내 프로젝트 보여줘");
+  await connecting;
+  await f.uninstall();
+  const before = shown();
+  connect(); next(); await turn;
+  assert.equal(calls.model, 0, "지운 설치의 질문으로 모델을 부르지 않는다");
+  assert.equal(shown(), before, "지운 뒤에는 아무것도 올리지 않는다");
+  assert.deepEqual(f.errors, [], "앱이 지워져 멈춘 것은 오류로 기록하지 않는다");
+  assert.deepEqual([calls.acquired, calls.released], [1, 1], "얻은 연결은 반환한다");
+});
+
+test("레거시 MCP: 연결을 기다리는 사이 지웠다 다시 설치해도 이전 질문으로 모델을 부르지 않는다", async t => {
+  const { f, calls, shown, connecting, connect, next } = await legacyMcp(t, true);
+  const turn = f.message("내 프로젝트 보여줘");
+  await connecting;
+  await removeAndReinstall(f);
+  const before = shown();
+  connect(); next(); await turn;
+  assert.equal(calls.model, 0, "다시 설치했어도 이전 설치의 질문으로 모델을 부르지 않는다");
+  assert.equal(shown(), before, "새 설치에 아무것도 올리지 않는다");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual([calls.acquired, calls.released], [1, 1], "얻은 연결은 반환한다");
+});
+
+test("레거시 MCP: 모델이 도는 사이 앱이 지워지면 루프가 멈추고 답도 오류 안내도 올리지 않는다", async t => {
+  const { f, calls, shown, connect, looping, next } = await legacyMcp(t);
+  const turn = f.message("내 프로젝트 보여줘");
+  connect(); await looping;
+  await f.uninstall();
+  const before = shown();
+  next(); await turn;
+  assert.deepEqual(calls.active, [false], "다음 모델 요청과 도구 호출 앞에서 멈추도록 설치 확인이 꺼진다");
+  assert.equal(shown(), before, "지운 뒤에는 답도 오류 안내도 올리지 않는다");
+  assert.deepEqual(f.errors, [], "앱이 지워져 멈춘 것은 오류로 기록하지 않는다");
+  assert.deepEqual([calls.acquired, calls.released], [1, 1], "얻은 연결은 반환한다");
+});
+
+test("레거시 MCP: 모델이 도는 사이 지웠다 다시 설치해도 루프가 멈추고 답을 올리지 않는다", async t => {
+  const { f, calls, shown, connect, looping, next } = await legacyMcp(t, true);
+  const turn = f.message("내 프로젝트 보여줘");
+  connect(); await looping;
+  await removeAndReinstall(f);
+  const before = shown();
+  next(); await turn;
+  assert.deepEqual(calls.active, [false], "다시 설치했어도 이전 설치의 루프에는 멈추라고 알린다");
+  assert.equal(shown(), before, "새 설치에 이전 질문의 답이나 오류 안내를 올리지 않는다");
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual([calls.acquired, calls.released], [1, 1], "얻은 연결은 반환한다");
+});
+
+for (const multi of [false, true]) {
+  test(`레거시 MCP: 마지막 모델 응답을 기다리는 사이 ${multi ? "지웠다 다시 설치해도" : "앱이 지워지면"} 받은 답을 올리지 않는다`, async t => {
+    const { f, calls, shown, connect, looping, next } = await legacyMcp(t, multi, true);
+    const turn = f.message("내 프로젝트 보여줘");
+    connect(); await looping;
+    if (multi) await removeAndReinstall(f); else await f.uninstall();
+    const before = shown();
+    next(); await turn;
+    assert.equal(calls.model, 1);
+    assert.equal(shown(), before, multi ? "새 설치에 이전 질문의 답을 올리지 않는다" : "지운 뒤에는 받은 답을 올리지 않는다");
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual([calls.acquired, calls.released], [1, 1], "얻은 연결은 반환한다");
+  });
+}
+
+for (const multi of [false, true]) {
+  test(`레거시 MCP: ${multi ? "다른 워크스페이스가 지워져도" : "앱을 지우지 않으면"} 모델을 끝까지 돌려 답한다`, async t => {
+    const { f, calls, connecting, connect, looping, next } = await legacyMcp(t, multi);
+    const turn = f.message("내 프로젝트 보여줘");
+    await connecting;
+    if (multi) { await f.uninstall("T2"); assert.equal(f.installations.getBotIdentity("T2"), null, "다른 워크스페이스의 설치가 실제로 지워졌다"); }
+    connect(); await looping;
+    if (multi) await f.install("T2");
+    next(); await turn;
+    assert.equal(calls.model, 1);
+    assert.deepEqual(calls.active, [true], "루프가 보는 설치 확인은 켜져 있다");
+    assert.deepEqual(f.errors, []);
+    assert.deepEqual([calls.acquired, calls.released], [1, 1]);
+    assert.match(JSON.stringify([f.updates, f.publicPosts]), /fixture answer/);
+  });
+}

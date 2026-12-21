@@ -54,6 +54,12 @@ export class OpmChipStore {
     return handle;
   }
 
+  deleteTeam(teamId: string): void {
+    for (const [handle, entry] of this.entries) {
+      if (entry.teamId === teamId) this.entries.delete(handle);
+    }
+  }
+
   get(handle: string): OpmChipEntry | undefined {
     const entry = this.entries.get(handle);
     if (entry && this.now() - entry.createdAt > this.retentionMs) {

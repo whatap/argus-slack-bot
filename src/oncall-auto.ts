@@ -244,6 +244,13 @@ export class OncallIncidents {
 
   constructor(private readonly timers: OncallTimers) {}
 
+  clear(): void {
+    for (const i of this.incidents.values()) {
+      if (i.escalation !== undefined) this.timers.clearTimeout(i.escalation);
+    }
+    this.incidents.clear();
+  }
+
   /** 이 원본 글을 처음 자동 대응하면 true. */
   claim(root: string, owner: string): boolean {
     const now = this.timers.now();
@@ -336,10 +343,14 @@ export interface KeepAliveDeps {
 
 /** 자동 대응이 켜져 있는 동안 당번의 와탭 토큰이 끊기지 않게 주기적으로 한 번씩 쓴다. */
 export class OncallKeepAlive {
-  /** 로그인 만료를 이미 채널에 알린 당번(워크스페이스·채널·당번). 주기마다 다시 알리지 않는다. */
-  private readonly notified = new Set<string>();
+  /** 설치별로 만료를 알린 채널·당번. 삭제하면 대기 중인 이전 갱신도 이 집합을 다시 쓸 수 없다. */
+  private readonly notified = new Map<string, Set<string>>();
 
   constructor(private readonly deps: KeepAliveDeps) {}
+
+  deleteTeam(teamId: string): void {
+    this.notified.delete(teamId);
+  }
 
   start(): void {
     const timer = this.deps.timers.setInterval(() => this.tick(), this.deps.everyMs);
@@ -357,22 +368,32 @@ export class OncallKeepAlive {
       this.deps.log(oncallLog({ team: "-", channel: "-", owner: "-", step: "keepalive", result: "error", reason }, this.deps.timers.now()));
       return;
     }
-    for (const o of owners) {
-      const key = JSON.stringify([o.teamId, o.channelId, o.ownerId]);
+    // 첫 갱신을 기다리기 전에 목록 전체의 설치를 고정한다. 재설치하면 같은 당번이라도 새 집합을 쓴다.
+    const pending = owners.map(owner => {
+      const notified = this.notified.get(owner.teamId) ?? new Set<string>();
+      this.notified.set(owner.teamId, notified);
+      return { owner, notified };
+    });
+    for (const { owner: o, notified } of pending) {
+      const active = () => this.notified.get(o.teamId) === notified;
+      if (!active()) continue;
+      const key = JSON.stringify([o.channelId, o.ownerId]);
       const line = (result: string) => this.deps.log(oncallLog({ team: o.teamId, channel: o.channelId, owner: o.ownerId, step: "keepalive", result }, this.deps.timers.now()));
       try {
         await this.deps.refresh(o.teamId, o.ownerId);
+        if (!active()) continue;
         // 다시 로그인했으면 조용히 이어 간다. 다음에 또 멈추면 그때 다시 알린다.
-        this.notified.delete(key);
+        notified.delete(key);
         line("ok");
       } catch (err) {
+        if (!active()) continue;
         if (!(err instanceof LoginRequiredError)) {
           line("error");
           continue;
         }
         line("login-required");
-        if (this.notified.has(key)) continue;
-        this.notified.add(key);
+        if (notified.has(key)) continue;
+        notified.add(key);
         await this.deps.notifyExpired(o).catch(() => line("notify-failed"));
       }
     }
