@@ -421,6 +421,23 @@ test("로그인 서버에 닿지 않는 일시 오류는 채널에 알리지 않
   assert.match(f.logs.at(-1)!, / step=keepalive result=error$/);
 });
 
+test("앞 당번을 갱신하는 동안 삭제한 팀은 건너뛰고 다른 팀은 계속 갱신한다", async () => {
+  const f = keepAliveFixture([
+    { teamId: "T1", channelId: "C1", ownerId: "U1" },
+    { teamId: "T2", channelId: "C2", ownerId: "U2" },
+    { teamId: "T20", channelId: "C2", ownerId: "U2" },
+  ]);
+  f.refreshWith(async team => {
+    if (team === "T1") f.keepAlive.deleteTeam("T2");
+    throw new LoginRequiredError();
+  });
+  await f.keepAlive.tick();
+  assert.deepEqual(f.refreshed, ["T1:U1", "T20:U2"]);
+  f.refreshWith(async () => { throw new LoginRequiredError(); });
+  await f.keepAlive.tick();
+  assert.deepEqual(f.notices, ["T1:C1:U1", "T20:C2:U2", "T2:C2:U2"]);
+});
+
 test("한 당번의 알림이 실패해도 다른 당번의 토큰 유지는 이어 간다", async () => {
   const owners = [{ teamId: "T1", channelId: "C1", ownerId: "U1" }, { teamId: "T2", channelId: "C2", ownerId: "U2" }];
   const clock = fakeClock();

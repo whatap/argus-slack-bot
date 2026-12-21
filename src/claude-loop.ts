@@ -61,6 +61,13 @@ export interface ClaudeLoopConfig {
    * LLM 이 input.conversationId 박은 경우 그게 우선 (수동 override 가능).
    */
   argusConversationId?: string;
+  /**
+   * 이 질문을 시작한 Slack 설치가 아직 유효한지. false 가 되면(앱 삭제) 다음 모델 요청과 다음 도구 호출을 시작하지 않고
+   * 던진다. 이미 나간 요청은 취소하지 않는다. 미설정이면 확인하지 않는다.
+   * argusDirect 직접 호출이 401/403 으로 거절된 뒤 같은 도구를 MCP 로 다시 부르는 대체 호출 앞에서는 다시 확인하지 않는다
+   * (active 와 argusDirect 를 함께 넘기는 호출자는 지금 없다).
+   */
+  active?: () => boolean;
 }
 
 export interface ToolCallEntry {
@@ -172,7 +179,13 @@ export async function runClaudeWithMcp(
         ]
       : tools;
 
+  // 앱이 지워진 뒤에는 모델 요청과 도구 호출(등록된 자격으로 와탭을 부른다)을 새로 시작하지 않는다.
+  const stopIfRemoved = () => {
+    if (cfg.active && !cfg.active()) throw new Error("workspace removed");
+  };
+
   for (hops = 0; hops < maxHops; hops++) {
+    stopIfRemoved();
     // 이번 hop 시작 — 누적 텍스트에 segment 구분자 (앞 hop 결과 + tool result 섞임 방지)
     const hopStartLen = cumulativeText.length;
 
@@ -215,6 +228,7 @@ export async function runClaudeWithMcp(
       );
       const toolResults: ToolResultBlockParam[] = [];
       for (const tu of toolUses) {
+        stopIfRemoved();
         // 사용자에게 어떤 도구 호출 중인지 알림
         emit({ name: tu.name, input: tu.input });
         const toolStart = Date.now();

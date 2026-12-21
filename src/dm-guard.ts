@@ -37,20 +37,22 @@ function slackErrorCode(err: unknown): string {
 /** 1:1 DM 의 참여자는 바뀌지 않으므로 확인 결과를 workspace·채널 단위로 기억한다(크기 제한). */
 export function createBotDmGuard(maxEntries = 5000) {
   const known = new Map<string, true | string>();
-  const remember = (key: string, value: true | string) => {
-    known.delete(key);
-    known.set(key, value);
-    if (known.size > maxEntries) known.delete(known.keys().next().value as string);
-  };
-  return async (input: {
+  const check = async (input: {
     teamId: string;
     channel: string;
     authorizations?: unknown;
     client: ConversationsInfoClient;
+    isActive?: () => boolean;
   }): Promise<DmVerdict> => {
     const key = `${input.teamId}:${input.channel}`;
+    const remember = (value: true | string) => {
+      if (input.isActive && !input.isActive()) return;
+      known.delete(key);
+      known.set(key, value);
+      if (known.size > maxEntries) known.delete(known.keys().next().value as string);
+    };
     if (authorizationKind(input.authorizations) === "bot") {
-      remember(key, true);
+      remember(true);
       return { ok: true, via: "bot-authorization" };
     }
     const cached = known.get(key);
@@ -59,19 +61,24 @@ export function createBotDmGuard(maxEntries = 5000) {
     try {
       const res = await input.client.conversations.info({ channel: input.channel });
       if (res.channel?.is_im === true) {
-        remember(key, true);
+        remember(true);
         return { ok: true, via: "membership" };
       }
-      remember(key, "not-im");
+      remember("not-im");
       return { ok: false, reason: "not-im" };
     } catch (err) {
       const code = slackErrorCode(err);
       if (code === "channel_not_found") {
-        remember(key, "bot-not-in-conversation");
+        remember("bot-not-in-conversation");
         return { ok: false, reason: "bot-not-in-conversation" };
       }
       // 권한 부족·일시 오류는 기억하지 않고 이번 메시지만 처리하지 않는다.
       return { ok: false, reason: `membership-check-failed:${code}` };
     }
   };
+  return Object.assign(check, {
+    deleteTeam(teamId: string) {
+      for (const key of known.keys()) if (key.startsWith(`${teamId}:`)) known.delete(key);
+    },
+  });
 }
