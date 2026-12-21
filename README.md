@@ -107,13 +107,13 @@ pnpm start    # 또는 dev: pnpm dev (watch + tsx)
 
 봇을 채널에 초대 → 멘션:
 ```
-@argus pcode 3396 컨테이너맵 화면 설명해줘
+@argus pcode 12345 컨테이너맵 화면 설명해줘
 @argus 그럼 GPU 사용률은?      ← 같은 thread 안 → 컨텍스트 유지
 ```
 
 DM 도 가능:
 ```
-(DM) pcode 3396 의 최근 알림 보여줘
+(DM) pcode 12345 의 최근 알림 보여줘
 ```
 
 ## 동작 디테일
