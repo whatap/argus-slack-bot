@@ -4149,7 +4149,8 @@ test("이용 기록 삭제: 앱을 지운 워크스페이스에서 온 요청은
   t.mock.method(console, "log", (...args: unknown[]) => { usageLines.push(args.map(String).join(" ")); });
   const f = await fixture(t, true, true);
   await f.uninstall();
-  // 앱을 지운 뒤 늦게 남은 기록이 있어도, 지운 설치로 온 요청은 받지 않는다.
+  // 삭제 여부를 보려고 테스트가 직접 넣은 기록이다(실제 봇은 앱을 지운 워크스페이스에 기록을 쓰지 않는다).
+  // 지운 설치로 온 요청을 받았다면 이 기록이 지워진다.
   f.usage().record("T1", "U1", "ask");
   const posted = f.publicPosts.length;
   await f.message("이용 기록 삭제");
