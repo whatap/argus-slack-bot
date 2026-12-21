@@ -35,7 +35,7 @@
 
 ## 실행 환경 반영
 
-- 실제 Slack DM E2E(Socket Mode, 로컬 인가 서버·front·Argus)는 HTTP 리팩터링 이전 버전으로 수행했다. 와탭 로그인, pcode 38 CPU 답변, `whoami`, 서버 Bearer 로그를 확인했다. 세부 경계는 [E2E 기록](e2e-2026-11-03.md).
+- 실제 Slack DM E2E(Socket Mode, 로컬 인가 서버·front·Argus)는 HTTP 리팩터링 이전 버전으로 수행했다. 와탭 로그인, pcode `<pcode>` CPU 답변, `whoami`, 서버 Bearer 로그를 확인했다. 세부 경계는 [E2E 기록](e2e-2026-11-03.md).
 - 이 변경은 아직 어떤 실행 환경에도 배포하지 않았다. Slack 앱 설정(Socket on, 기존 bot/user scope)은 바꾸지 않았고 `slack-manifest.http.json`의 최소 bot scope 3개 초안은 미적용이다.
 
 ## 운영 전제 확인 — 2026-11-03 17:14 KST
