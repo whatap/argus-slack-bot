@@ -79,7 +79,7 @@ export function supportPageHtml(): string {
   `);
 }
 
-export function privacyPageHtml(): string {
+export function privacyPageHtml({ usageEnabled = true }: { usageEnabled?: boolean } = {}): string {
   const body = `
     <p><strong>WhaTap AI Slack App</strong> ("서비스") 는 WhaTap Labs Inc. 가 제공하는 Slack 봇 통합입니다. 본 정책은 사용자가 본 서비스를 사용할 때 수집·처리되는 데이터를 설명합니다.</p>
 
@@ -89,7 +89,7 @@ export function privacyPageHtml(): string {
       <li>WhaTap OAuth access token·refresh token, 사용자 식별자와 이메일 — 브라우저에서 로그인·동의 후 연결</li>
       <li>스레드 대화 기록 — 동일 스레드 내 최근 메시지 (컨텍스트 유지용)</li>
       <li>워크스페이스 OAuth 토큰 — 봇이 메시지 송수신용</li>
-      <li>이용 기록 — 기능을 쓴 시각과 종류(질문, 알림 규칙, 알림 분석), 워크스페이스 ID. 사용자는 Slack 사용자 ID 대신 가명 식별자로 기록하며 질문 내용은 기록하지 않습니다.</li>
+      ${usageEnabled ? "<li>이용 기록 — 기능을 쓴 시각과 종류(질문, 알림 규칙, 알림 분석), 워크스페이스 ID. 사용자는 Slack 사용자 ID 대신 가명 식별자로 기록하며 질문 내용은 기록하지 않습니다.</li>" : ""}
     </ul>
 
     <h2>2. 사용 목적</h2>
@@ -98,7 +98,7 @@ export function privacyPageHtml(): string {
       <li>동일 스레드 내 멀티턴 대화 컨텍스트 유지</li>
       <li>사용자 권한 내 프로젝트·지표 조회와 질문에 대한 설명 제공</li>
       <li>응답 품질 점검과 개선 — WhaTap AI 서버가 질문과 답변의 처리 기록을 보관해 답변 품질을 점검합니다(보관 기간은 4절 참고).</li>
-      <li>서비스 개선 — 이용 기록으로 사용자 수, 다시 쓰는 비율, 기능별 이용 횟수 같은 통계를 내어 기능을 고칩니다.</li>
+      ${usageEnabled ? "<li>서비스 개선 — 이용 기록으로 사용자 수, 다시 쓰는 비율, 기능별 이용 횟수 같은 통계를 내어 기능을 고칩니다.</li>" : ""}
     </ul>
 
     <h2>3. 처리 위탁과 국외 이전</h2>
@@ -129,7 +129,7 @@ export function privacyPageHtml(): string {
       <li>WhaTap OAuth 연결 — <code>logout</code>, 무효 refresh token 확인 또는 앱 삭제·봇 토큰 회수 이벤트 처리 시 로컬 연결 삭제</li>
       <li>봇의 스레드 대화 기록 — 봇은 30분간 활동이 없는 대화 기록을 다음 조회 때 삭제합니다. 앱을 제거한 경우 봇의 기록은 삭제되지만, Slack에 게시된 대화 기록은 고객 워크스페이스 정책에 따라 남을 수 있습니다.</li>
       <li>Slack 설치 토큰 — 앱 삭제 또는 해당 봇 토큰 회수 이벤트 처리 시 삭제</li>
-      <li>봇의 이용 기록 — 180일 보관한 뒤 자동으로 삭제합니다. 앱을 제거하면 그 워크스페이스의 기록을 바로 삭제합니다. 백업하지 않습니다.</li>
+      ${usageEnabled ? "<li>봇의 이용 기록 — 180일 보관한 뒤 자동으로 삭제합니다. 앱을 제거하면 그 워크스페이스의 기록을 바로 삭제합니다. 백업하지 않습니다.</li>" : ""}
       <li>WhaTap AI 서버의 대화 기록 — 대화 내용은 마지막 활동 뒤 3일 보관합니다. 응답 품질 점검에 쓰는 처리 기록(질문, 답변, 조회 결과, 사용자 식별자)은 365일 보관한 뒤 자동으로 삭제합니다. 이메일로 삭제를 요청하면 기간 전이라도 수동으로 삭제합니다.</li>
       <li>LLM 제공자 — Anthropic API 는 입력·출력을 받거나 생성한 때부터 30일 안에 자동 삭제합니다(<a href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data">Anthropic 보관 정책</a>). OpenAI API 는 남용 감시 기록을 최대 30일 보관합니다(<a href="https://developers.openai.com/api/docs/guides/your-data">OpenAI 보관 정책</a>). 두 회사 모두 법적 의무나 악용 대응에 필요하면 더 오래 보관할 수 있습니다.</li>
       <li>봇 로컬 삭제는 WhaTap AI 서버·LLM 제공자의 대화/로그 보관 데이터 삭제를 의미하지 않습니다.</li>
