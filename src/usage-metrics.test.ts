@@ -340,6 +340,28 @@ test("앱을 지운 워크스페이스의 기록도 지표 DB 파일의 빈 자�
   assert.ok(!bytes.includes(gone), "지운 워크스페이스 사람의 식별값이 파일에 남아 있다");
 });
 
+test("많이 지워 페이지가 통째로 비어도 지운 기록이 지표 DB 파일에 남지 않는다", (t) => {
+  t.mock.method(console, "log", () => {});
+  const dir = mkdtempSync(join(tmpdir(), "usage-erase-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "usage.sqlite");
+  const log = new UsageLog(path, { now: clock().now, timeZone: "Asia/Seoul" });
+  // 한두 줄만 지우면 그 줄이 있던 페이지가 계속 쓰여 secure_delete 가 약한 설정(FAST)이어도 덮인다.
+  // 페이지 여러 장이 통째로 비어야 빈 페이지까지 덮는지 알 수 있다.
+  const gone: string[] = [];
+  for (let i = 0; i < 400; i++) {
+    log.record("T1", `U${i}`, "ask");
+    gone.push(log.actor("T1", `U${i}`));
+  }
+  log.record("T2", "U1", "ask");
+  const kept = log.actor("T2", "U1");
+  assert.equal(log.forgetTeam("T1"), 400);
+  log.close();
+  const bytes = readFileSync(path);
+  assert.ok(bytes.includes(kept), "남은 워크스페이스의 기록은 그대로 있다");
+  assert.equal(gone.filter((actor) => bytes.includes(actor)).length, 0, "지운 사람의 식별값이 빈 페이지에 남아 있다");
+});
+
 /** 기록 n 건이 든 지표 DB 파일을 만든다. */
 function leftover(t: { after: (fn: () => void) => void }, n: number): { dir: string; path: string } {
   const dir = mkdtempSync(join(tmpdir(), "usage-off-"));
