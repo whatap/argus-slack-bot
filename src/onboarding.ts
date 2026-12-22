@@ -11,8 +11,9 @@ export const ANALYSIS_MENU = "알림 분석 설정";
 /**
  * help 안내. commandPrefix 는 슬래시 명령 이름의 앞부분이다(`/<prefix>-login`).
  * analysisPcode 는 알림 자동 분석을 쓰는 DM 에서만 준다. 그 프로젝트 번호로 예문을 채우고 분석 안내를 더한다.
+ * usageEnabled 는 봇이 이용 기록을 남기는지다. 남기지 않는 봇(USAGE_METRICS=0)은 지우는 명령을 안내하지 않는다.
  */
-export function whatapLoginHelp(commandPrefix: string, analysisPcode?: number): string {
+export function whatapLoginHelp(commandPrefix: string, analysisPcode?: number, usageEnabled = true): string {
   const slash = SLACK_COMMAND_KINDS.map((kind) => `\`${slashCommandName(commandPrefix, kind)}\``).join(" ");
   const project = analysisPcode ?? "<프로젝트 번호>";
   return [
@@ -39,6 +40,11 @@ export function whatapLoginHelp(commandPrefix: string, analysisPcode?: number): 
     `• 입력창에 \`/${commandPrefix}-\` 를 치면 같은 명령이 목록에 떠요: ${slash}. 답은 나에게만 보여요. 스레드 안에서는 Slack 이 슬래시 명령을 받지 않아요.`,
     "",
     ACCOUNT_SETUP_GUIDANCE,
+    ...(usageEnabled ? [
+      "",
+      "*이용 기록:*",
+      "• `이용 기록 삭제` 이 워크스페이스에 남은 내 이용 기록(기능을 쓴 시각과 종류)을 지워요. 답은 나에게만 보여요.",
+    ] : []),
     "",
     "*질문:*",
     "• DM 으로 묻거나 채널에서 `@WhaTap AI <질문>`",

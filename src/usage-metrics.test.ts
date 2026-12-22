@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import Database from "better-sqlite3";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +12,7 @@ import {
   USAGE_RETENTION_DAYS,
   UsageLog,
   addDays,
+  discardUsageData,
   formatUsageReport,
   loadUsageSettings,
   localTime,
@@ -217,7 +218,17 @@ test("USAGE_FORGET_COMMAND: 본인 이용 기록 삭제 요청 글", () => {
   for (const s of ["이용 기록 삭제", "이용기록 삭제", "이용기록삭제", "내 이용 기록 삭제", "이용 기록 삭제해줘", "이용 기록 삭제해 주세요"]) {
     assert.match(s, USAGE_FORGET_COMMAND, s);
   }
+  // 조사, '지워', 끝의 문장부호가 붙어도 같은 요청이다.
+  for (const s of ["이용 기록을 삭제해줘", "이용 기록 지워줘", "이용 기록을 지워 주세요", "내 이용 기록을 삭제해 주세요", "이용 기록 삭제.", "이용 기록 삭제해 주세요!",
+    "이용 기록 지워줘~", "이용 기록 삭제해", "이용 기록을 지워", "제 이용 기록 삭제해 주세요."]) {
+    assert.match(s, USAGE_FORGET_COMMAND, s);
+  }
   for (const s of ["기록 삭제", "이용 기록", "알림 이용 기록 삭제", "이용 기록 삭제하면 어떻게 돼?", "로그 기록 삭제"]) {
+    assert.doesNotMatch(s, USAGE_FORGET_COMMAND, s);
+  }
+  // 묻는 글, 다른 말이 이어지는 글, 남의 기록을 가리키는 글은 명령이 아니다.
+  for (const s of ["이용 기록 삭제?", "이용 기록 삭제해줘?", "이용 기록 지워도 돼?", "이용 기록을 삭제하면 어떻게 돼", "이용 기록 삭제 방법 알려줘", "이용 기록 삭제했어",
+    "이용 기록 삭제해줘 그리고 CPU 알려줘", "다른 사람 이용 기록 삭제", "이용 기록을 지워준 적 있어", "이용 기록 삭제.어떻게 해", "이용 기록을", "이용 기록 지워진 거야"]) {
     assert.doesNotMatch(s, USAGE_FORGET_COMMAND, s);
   }
 });
@@ -267,4 +278,86 @@ test("purge·forgetTeam: 지운 시각과 건수를 남기고, 지울 것이 없
     `[usage] deleted reason=uninstall team=T2 count=0 at=${at}`,
   ]);
   log.close();
+});
+
+test("지운 기록은 지표 DB 파일의 빈 자리에도 남지 않는다", (t) => {
+  t.mock.method(console, "log", () => {});
+  const dir = mkdtempSync(join(tmpdir(), "usage-erase-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "usage.sqlite");
+  const log = new UsageLog(path, { now: clock().now, timeZone: "Asia/Seoul" });
+  log.record("T1", "U1", "ask");
+  log.record("T1", "U2", "ask");
+  const gone = log.actor("T1", "U1");
+  const kept = log.actor("T1", "U2");
+  assert.ok(readFileSync(path).includes(gone), "지우기 전에는 파일에 있다");
+  assert.equal(log.forgetUser("T1", "U1"), 1);
+  log.close();
+  const bytes = readFileSync(path);
+  assert.ok(bytes.includes(kept), "남은 사람의 기록은 그대로 있다");
+  assert.ok(!bytes.includes(gone), "지운 사람의 식별값이 파일에 남아 있다");
+});
+
+/** 기록 n 건이 든 지표 DB 파일을 만든다. */
+function leftover(t: { after: (fn: () => void) => void }, n: number): { dir: string; path: string } {
+  const dir = mkdtempSync(join(tmpdir(), "usage-off-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "usage.sqlite");
+  const log = new UsageLog(path, { now: clock().now, timeZone: "Asia/Seoul" });
+  for (let i = 0; i < n; i++) log.record("T1", `U${i}`, "ask");
+  log.close();
+  return { dir, path };
+}
+
+test("discardUsageData: 이용 지표를 끈 채 시작하면 남은 지표 DB 를 지우고 지운 시각과 건수를 남긴다", (t) => {
+  const logs: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+  const { path } = leftover(t, 3);
+  // 저널 파일이 남아 있으면 같이 지운다.
+  writeFileSync(`${path}-journal`, "");
+  const env = { USAGE_METRICS: "0", USAGE_METRICS_DB: path };
+  assert.equal(discardUsageData(env, clock().now), 3);
+  assert.equal(existsSync(path), false);
+  assert.equal(existsSync(`${path}-journal`), false);
+  assert.deepEqual(logs, [`[usage] deleted reason=disabled count=3 at=${new Date(NOON).toISOString()}`]);
+  // 지울 것이 없으면 아무것도 하지 않고 이력도 남기지 않는다.
+  assert.equal(discardUsageData(env, clock().now), null);
+  assert.equal(discardUsageData({ USAGE_METRICS: "0", USAGE_METRICS_DB: ":memory:" }, clock().now), null);
+  assert.equal(logs.length, 1);
+});
+
+test("discardUsageData: 따로 정하지 않았으면 사용자 토큰 DB 옆의 지표 DB 를 지운다", (t) => {
+  t.mock.method(console, "log", () => {});
+  const { dir, path } = leftover(t, 1);
+  assert.equal(discardUsageData({ USAGE_METRICS: "0", SLACK_USER_TOKENS_DB: join(dir, "user_tokens.sqlite") }, clock().now), 1);
+  assert.equal(existsSync(path), false);
+});
+
+test("discardUsageData: 이용 지표가 켜져 있으면 지우지 않는다", (t) => {
+  const logs: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+  const { path } = leftover(t, 2);
+  for (const flag of [undefined, "", "1"]) {
+    assert.equal(discardUsageData({ USAGE_METRICS: flag, USAGE_METRICS_DB: path }, clock().now), null);
+  }
+  assert.equal(existsSync(path), true);
+  assert.deepEqual(logs, []);
+});
+
+test("discardUsageData: 지표 DB 가 아닌 파일은 지우지 않고 봇을 시작하지 않는다", (t) => {
+  const logs: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { logs.push(args.map(String).join(" ")); });
+  // 지표 표와 다른 표가 같이 있는 파일(경로를 잘못 적어 다른 DB 를 가리킨 경우).
+  const { dir, path } = leftover(t, 2);
+  const db = new Database(path);
+  db.exec("CREATE TABLE user_tokens (k TEXT PRIMARY KEY, v BLOB NOT NULL)");
+  db.close();
+  assert.throws(() => discardUsageData({ USAGE_METRICS: "0", USAGE_METRICS_DB: path }, clock().now), /지표 DB 를 지우지 못했어요/);
+  assert.equal(existsSync(path), true);
+  // SQLite 파일이 아닌 것.
+  const text = join(dir, "notes.txt");
+  writeFileSync(text, "이 파일은 DB 가 아니다. ".repeat(200));
+  assert.throws(() => discardUsageData({ USAGE_METRICS: "0", USAGE_METRICS_DB: text }, clock().now), /지표 DB 를 지우지 못했어요/);
+  assert.equal(existsSync(text), true);
+  assert.deepEqual(logs, []);
 });

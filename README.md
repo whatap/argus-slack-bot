@@ -12,6 +12,9 @@ Slack 워크스페이스에서 `@argus` 멘션으로 WhaTap 도메인 질의응�
 - 같은 명령을 슬래시 명령으로도 받는다: `/argus-login`, `/argus-whoami`, `/argus-logout`, `/argus-help`. 입력창에 `/`를 치면 목록에 뜨고, 답은 명령을 친 사람에게만 보인다. Slack은 스레드 안에서 슬래시 명령을 받지 않는다.
   - Slack 앱 설정에 네 명령과 `commands` 권한을 등록하고 앱을 다시 설치해야 목록에 뜬다(`slack-manifest.http.json`).
   - 슬래시 명령 이름은 앱끼리 구분되지 않아, 한 워크스페이스에 이 봇의 앱이 둘이면 나중에 설치한 앱이 받는다. 시험용 앱은 `SLACK_COMMAND_PREFIX`로 앞부분을 바꾼다(예: `argusdev` → `/argusdev-login`).
+- `이용 기록 삭제`로 그 워크스페이스에 남은 본인 이용 기록을 지운다. 이용 지표를 켠 봇(기본)의 `help`에 나온다. 자세한 것은 [이용 지표](docs/usage-metrics.md).
+- 채널에서 멘션으로 보낸 `login`, `whoami`, `logout`, `이용 기록 삭제`의 답은 보낸 사람에게만 보인다. 새 글에서 멘션했으면 채널에, 스레드 안에서 멘션했으면 그 스레드에 뜬다.
+- 명령은 직접 입력한 글만 실행한다. 답변 아래 버튼(추천 후속 질문, 선택지)의 글이 명령이면 실행하지 않고 누른 사람에게만 알린다.
 - 기본은 기존 Socket Mode. `SLACK_TRANSPORT=http`로 서명 검증 HTTP 수신을 선택할 수 있다.
 - [HTTP 배포 준비](docs/http-rollout.md): 설정, 두 OAuth 콜백, 최소 권한, 삭제 처리, 전환 순서와 운영 전제.
 - [실제 Slack DM E2E 기록](docs/e2e-2026-11-03.md): 로컬 사용자 로그인·CPU 답변·계정 확인. 운영 배포 완료를 의미하지 않는다.
