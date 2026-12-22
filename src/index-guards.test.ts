@@ -4267,10 +4267,49 @@ for (const kind of ["followup_question", "choose_option"] as const) {
       const notice = f.privatePosts[0];
       assert.deepEqual({ user: notice.user, channel: notice.channel, thread: notice.thread_ts }, { user: "U1", channel: "C1", thread: "5.1" });
       assert.match(notice.text, /명령이라 실행하지 않았어요.*직접 입력/);
-      assert.ok(!notice.text.includes("logout"), "버튼의 글을 되풀이하지 않는다");
+      // 코드 표시를 벗긴 글로 본다.
+      assert.ok(!notice.text.includes(command.replaceAll("`", "")), "버튼의 글을 되풀이하지 않는다");
     });
   }
 }
+
+test("채널 스레드 첫 글의 버튼의 글이 명령이면 실행하지 않고 그 스레드에 알린다", { timeout: 5000 }, async t => {
+  const f = await fixture(t); linkU1(f);
+  f.usage().record("T1", "U1", "ask");
+  const posted = f.publicPosts.length;
+  // 답글이 달린 글은 스레드의 첫 글이라 thread_ts 가 자기 ts 와 같다.
+  for (const command of ["logout", "이용 기록 삭제"]) {
+    await f.action("followup_question:0", undefined, "T1", { channel: "C1", value: command, message: { ts: "5.1", thread_ts: "5.1" } });
+  }
+  assert.ok(f.links.get("T1", "U1"), "와탭 연결을 끊지 않는다");
+  assert.equal(f.usage().reportNow().todaySoFar, 1, "이용 기록을 지우지 않는다");
+  assert.equal(f.directCalls.length, 0);
+  assert.equal(f.publicPosts.length, posted, "채널에 아무것도 올리지 않는다");
+  assert.deepEqual(f.privatePosts.map((p: any) => ({ user: p.user, channel: p.channel, thread: p.thread_ts })),
+    [{ user: "U1", channel: "C1", thread: "5.1" }, { user: "U1", channel: "C1", thread: "5.1" }]);
+  for (const p of f.privatePosts) assert.match(p.text, /명령이라 실행하지 않았어요.*직접 입력/);
+});
+
+test("공용 자격증명 모드에서도 버튼의 글이 register 명령이면 실행하지 않고 그 값을 채널에 올리지 않는다", { timeout: 5000 }, async t => {
+  const f = await fixture(t, false, false);
+  const value = "synthetic-button-value";
+  for (const kind of ["followup_question", "choose_option"]) {
+    await f.action(`${kind}:0`, undefined, "T1", { channel: "D1", blockId: "followup_dm_main", value: `register ${value}`, message: { ts: "1.1" } });
+    await f.action(`${kind}:0`, undefined, "T1", { channel: "C1", value: `register ${value}`, message: { ts: "5.2", thread_ts: "5.1" } });
+  }
+  assert.equal(f.counts().credsLookups, 0, "토큰 저장소를 읽거나 쓰지 않는다");
+  assert.equal(f.directCalls.length, 0);
+  assert.equal(f.publicPosts.length, 0, "채널에 아무것도 올리지 않는다");
+  assert.equal(f.privatePosts.length, 4);
+  for (const p of f.privatePosts) {
+    assert.equal(p.user, "U1");
+    assert.match(p.text, /명령이라 실행하지 않았어요.*직접 입력/);
+    assert.ok(!p.text.includes(value), "버튼의 글을 되풀이하지 않는다");
+  }
+  // 등록되지 않았다.
+  await f.slash("/whatap-whoami");
+  assert.match(f.slashReplies.at(-1).text, /데모 토큰으로 동작 중/);
+});
 
 test("DM 본문 답변과 스레드가 없는 글의 버튼도 명령은 실행하지 않고, 알림에 스레드를 붙이지 않는다", { timeout: 5000 }, async t => {
   const f = await fixture(t); linkU1(f);

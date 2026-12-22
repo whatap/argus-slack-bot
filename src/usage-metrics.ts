@@ -8,7 +8,7 @@
 
 import Database from "better-sqlite3";
 import { createHmac, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /** 사람이 직접 쓴 기능. 이 가운데 하나라도 한 사람을 그날 쓴 사람으로 센다. */
@@ -80,7 +80,7 @@ const USAGE_TABLES = new Set(["usage_events", "usage_meta", "usage_reports"]);
  * 이용 지표를 끈 채(USAGE_METRICS=0) 시작할 때 전에 남긴 지표 DB 를 지운다. 끈 동안에는 보관 기간 정리, 본인 삭제,
  * 앱 제거 삭제가 돌지 않아 그대로 두면 기한 없이 남는다. 지운 건수를 돌려주고 삭제 이력을 남긴다. 지울 파일이 없으면 null.
  * 지표 표만 있는 파일일 때만 지운다. 확인하거나 지우지 못하면 던져서 봇이 시작하지 않는다 — 기록이 남은 채로
- * 이용 기록을 남기지 않는다고 답하지 않게 한다.
+ * 이용 기록을 남기지 않는다고 답하지 않게 한다. 표가 하나도 없는 파일은 지표 DB 가 아니라서 그대로 두고 null.
  */
 export function discardUsageData(env: Record<string, string | undefined>, now: () => number = Date.now): number | null {
   if ((env.USAGE_METRICS ?? "").trim() !== "0") return null;
@@ -88,17 +88,22 @@ export function discardUsageData(env: Record<string, string | undefined>, now: (
   if (path === ":memory:" || !existsSync(path)) return null;
   let count = 0;
   try {
-    const db = new Database(path, { readonly: true, fileMustExist: true });
+    // 경로가 심볼릭 링크면 원본을 확인하고 원본을 지운다. 링크만 지우면 기록이 남는다.
+    const real = realpathSync(path);
+    const db = new Database(real, { readonly: true, fileMustExist: true });
     try {
-      const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[])
-        .map((row) => row.name);
-      const other = tables.filter((name) => !USAGE_TABLES.has(name));
-      if (other.length > 0) throw new Error(`지표 표가 아닌 표가 있어요(${other.length}개)`);
-      if (tables.includes("usage_events")) count = (db.prepare("SELECT COUNT(*) AS n FROM usage_events").get() as { n: number }).n;
+      // 표와 뷰를 모두 본다. SQLite 내부 표는 이름이 sqlite_ 로 시작한다. LIKE 의 _ 는 아무 한 글자라서 쓰지 않는다.
+      const found = (db.prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view')").all() as { type: string; name: string }[])
+        .filter((row) => !(row.type === "table" && row.name.toLowerCase().startsWith("sqlite_")));
+      const other = found.filter((row) => row.type !== "table" || !USAGE_TABLES.has(row.name));
+      if (other.length > 0) throw new Error(`지표 표가 아닌 표나 뷰가 있어요(${other.length}개)`);
+      if (found.length === 0) return null;
+      if (found.some((row) => row.name === "usage_events")) count = (db.prepare("SELECT COUNT(*) AS n FROM usage_events").get() as { n: number }).n;
     } finally {
       db.close();
     }
-    for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(`${real}${suffix}`, { force: true });
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(path, { force: true });
   } catch (err) {
     throw new Error(`이용 지표를 껐지만 남은 지표 DB 를 지우지 못했어요(${path}): ${err instanceof Error ? err.message : String(err)}. 파일을 확인해 직접 지우거나 USAGE_METRICS_DB 를 고쳐 주세요.`);
   }
