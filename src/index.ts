@@ -91,7 +91,7 @@ import { plainInput, splitCode, splitForSections, splitForSlack, toPlainMrkdwn, 
 import { SLACK_COMMAND_KINDS, createSlackApp, loadSlackSettings, slashCommandName } from "./slack-app.js";
 import { createSlackFailureHandler } from "./slack-failure-log.js";
 import { createSlackLifecycleHandlers } from "./slack-lifecycle.js";
-import { USAGE_COMMAND, USAGE_FORGET_COMMAND, UsageLog, addDays, formatUsageReport, loadUsageSettings, localTime, usageTimers, type UsageKind, type UsageSettings } from "./usage-metrics.js";
+import { USAGE_COMMAND, USAGE_FORGET_COMMAND, UsageLog, addDays, discardUsageData, formatUsageReport, loadUsageSettings, localTime, usageTimers, type UsageKind, type UsageSettings } from "./usage-metrics.js";
 import { ACCOUNT_SETUP_GUIDANCE, ANALYSIS_MENU, helpBlocks, whatapLoginHelp } from "./onboarding.js";
 import { TurnQueue } from "./turn-queue.js";
 import { UserTokenStore, maskToken, type UserCreds } from "./user-tokens.js";
@@ -171,6 +171,8 @@ try {
   ALERT_TIME_ZONE = alertTimeZone(process.env);
   ONCALL = loadOncallSettings(process.env, { whatapLogin: !!WHATAP_LOGIN, alertChannel: !!alertSource(process.env) });
   USAGE = loadUsageSettings(process.env);
+  // 이용 지표를 끈 채 시작하면 전에 남긴 지표 DB 를 지운다. 지우지 못하면 시작하지 않는다.
+  if (!USAGE) discardUsageData(process.env);
 } catch (err) {
   console.error(`[argus-slack-bot] ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
@@ -569,6 +571,19 @@ async function main() {
   // 메시지 핸들러 — app_mention / DM 둘 다.
   // client = event 컨텍스트의 워크스페이스별 WebClient (multi-workspace 에선
   // bot_token 이 워크스페이스 마다 다르므로 app.client 가 아니라 이걸 써야 함).
+  /**
+   * 글이 질문이 아니라 명령이면 그 종류. 직접 입력한 글을 처리하는 handle() 과 답변 아래 버튼 처리가 같은 기준으로 가린다 —
+   * 직접 입력한 명령만 실행하고 버튼으로 온 명령은 실행하지 않는다.
+   */
+  const typedCommand = (text: string, teamId: string, userId: string):
+    { kind: "oncall" } | { kind: "usage_report" } | { kind: "usage_forget" } | { kind: "command"; cmd: ParsedCommand } | null => {
+    if (oncall && parseOncallCommand(text)) return { kind: "oncall" };
+    if (usage && USAGE?.admins.has(`${teamId}:${userId}`) && USAGE_COMMAND.test(text)) return { kind: "usage_report" };
+    if (USAGE_FORGET_COMMAND.test(text)) return { kind: "usage_forget" };
+    const cmd = parseCommand(text, !!whatapLogin);
+    return cmd ? { kind: "command", cmd } : null;
+  };
+
   const handle = async (params: {
     text: string;
     userId: string;
@@ -598,6 +613,8 @@ async function main() {
     // undefined 면 main DM 흐름에 답함 (새 DM 메시지). string 이면 그 thread 안 reply
     // (채널 멘션 또는 사용자가 명시적으로 thread 안에서 보낸 케이스).
     threadTs?: string;
+    /** 채널 새 글(스레드 밖)의 멘션이면 true. 모두가 보는 답은 그 글의 스레드(threadTs)에 달고, 본인에게만 보내는 답에는 스레드를 붙이지 않는다. */
+    newPost?: boolean;
     /** A followup captures this before ACK, not after its asynchronous notice. */
     history?: ReturnType<ThreadHistory["forWorkspace"]>;
     /**
@@ -638,6 +655,7 @@ async function main() {
       isDm,
       channel: getChannelFromThreadKey(threadKey),
       threadTs,
+      newPost: params.newPost,
       say,
       client,
     };
@@ -645,17 +663,18 @@ async function main() {
     // ── 명령 처리 (register/cookie/whoami/logout/help, 와탭 로그인 모드는 login 포함) ─
     // 자동 대응 명령은 알림 채널의 멘션에서만 받는다(app_mention 이 먼저 가로챈다). 그 밖에서 온 것은 켜거나 끄지 않고
     // Argus 에도 묻지 않는다 — 보낸 사람에게만 어디서 쓰는지 알린다.
-    if (oncall && parseOncallCommand(text)) {
+    const typed = typedCommand(text, teamId, userId);
+    if (typed?.kind === "oncall") {
       await replyPrivately(privateCtx, ":information_source: 자동 대응 명령은 알림 채널에서 저를 멘션해 보내 주세요.");
       return;
     }
     // 이용 지표는 USAGE_ADMINS 에 적은 사람에게만, 본인에게만 보인다. 다른 사람이 보낸 `지표` 는 평소 질문으로 간다.
-    if (usage && USAGE?.admins.has(`${teamId}:${userId}`) && USAGE_COMMAND.test(text)) {
+    if (typed?.kind === "usage_report" && usage) {
       await replyPrivately(privateCtx, formatUsageReport(usage.reportNow()));
       return;
     }
     // 본인 이용 기록 삭제(개인정보 처리방침 5절). 와탭 계정 연결과 상관없이 받고, Argus 에 묻지 않는다.
-    if (USAGE_FORGET_COMMAND.test(text)) {
+    if (typed?.kind === "usage_forget") {
       if (!usage) {
         await replyPrivately(privateCtx, "이 봇은 이용 기록을 남기지 않아요.");
         return;
@@ -666,12 +685,12 @@ async function main() {
         : "지울 이용 기록이 없어요.");
       return;
     }
-    const cmd = parseCommand(text, !!whatapLogin);
+    const cmd = typed?.kind === "command" ? typed.cmd : null;
     if (cmd) {
       if (whatapLogin && cmd.kind === "help" && isDm && isDmMainThreadKey(threadKey) && privateCtx.channel.startsWith("D")) {
         // DM 본문의 help 는 할 수 있는 일을 버튼과 함께 보여 준다. 자동 분석 안내는 그 기능을 쓰는 DM 의 주인에게만.
         const analysisPcode = dmPending?.home(teamId, privateCtx.channel, userId) ? dmPending.target.pcode : undefined;
-        const help = whatapLoginHelp(SLACK_SETTINGS.commandPrefix, analysisPcode);
+        const help = whatapLoginHelp(SLACK_SETTINGS.commandPrefix, analysisPcode, usage !== null);
         await say({ text: help, blocks: helpBlocks(help, `help${DM_MAIN_BLOCK_SUFFIX}`, analysisPcode !== undefined) });
         return;
       }
@@ -1340,6 +1359,7 @@ async function main() {
       isDm: false,
       threadKey,
       threadTs,
+      newPost: !event.thread_ts,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       say: (args) => say(args as any),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -2051,6 +2071,18 @@ async function main() {
       await showAnalysisMenu(client, history);
       return;
     }
+    // 버튼의 글은 Argus 답에서 온 것이고, 선택지는 버튼에 보이는 글과 보내는 글이 다를 수 있다. 그 글이 명령이면 실행하지
+    // 않는다 — 누른 사람이 모르는 채 로그아웃하거나 이용 기록을 지우지 않게. 채널에 올리지 않고 누른 사람에게만 알린다.
+    if (typedCommand(plainInput(question), teamId, userId)) {
+      await client.chat.postEphemeral({
+        channel,
+        user: userId,
+        text: ":information_source: 이 버튼의 글은 명령이라 실행하지 않았어요. 명령은 직접 입력해 주세요.",
+        // 스레드가 없는 글(DM 본문 답변 등)의 버튼이면 스레드를 붙이지 않는다. 붙이면 Slack 이 보여 주지 않을 수 있다.
+        thread_ts: message?.thread_ts ? threadTs : undefined,
+      });
+      return;
+    }
 
     // 채널에 "<@user> selected: <질문>" 박아 다른 사람들도 맥락 유지.
     await client.chat.postMessage({
@@ -2222,6 +2254,8 @@ interface PrivateReplyContext {
   isDm: boolean;
   channel: string;
   threadTs?: string;
+  /** 채널 새 글(스레드 밖)에 답하는 것이면 true. 그 글에는 아직 스레드가 없어, 본인에게만 보내는 답에 threadTs 를 붙이지 않는다. */
+  newPost?: boolean;
   /** 슬래시 명령으로 들어왔으면 그 login 명령 이름(`/argus-login`). 안내 문장에서 `login` 대신 쓴다. */
   loginCommand?: string;
   say: (args: { text: string; thread_ts?: string; blocks?: unknown[] }) => Promise<unknown>;
@@ -2246,7 +2280,8 @@ async function replyPrivately(ctx: PrivateReplyContext, text: string): Promise<v
     channel: ctx.channel,
     user: ctx.userId,
     text,
-    thread_ts: ctx.threadTs,
+    // Slack 은 스레드에 보내는 ephemeral 을 이미 열린 스레드에서만 보여 준다. 채널 새 글에 답할 때는 스레드를 붙이지 않는다.
+    thread_ts: ctx.newPost ? undefined : ctx.threadTs,
   });
 }
 
@@ -2313,7 +2348,7 @@ async function handleWhatapLoginCommand(
   const login = `\`${ctx.loginCommand ?? "login"}\``;
   switch (cmd.kind) {
     case "help":
-      await ctx.say({ text: whatapLoginHelp(SLACK_SETTINGS.commandPrefix), thread_ts: ctx.threadTs });
+      await ctx.say({ text: whatapLoginHelp(SLACK_SETTINGS.commandPrefix, undefined, USAGE !== null), thread_ts: ctx.threadTs });
       return;
     case "login":
       await sendWhatapLoginLink(rt, ctx);

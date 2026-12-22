@@ -8,7 +8,7 @@
 
 import Database from "better-sqlite3";
 import { createHmac, randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /** 사람이 직접 쓴 기능. 이 가운데 하나라도 한 사람을 그날 쓴 사람으로 센다. */
@@ -74,6 +74,43 @@ function besideTokens(env: Record<string, string | undefined>): string {
   return tokens === ":memory:" ? ":memory:" : join(dirname(tokens), "usage.sqlite");
 }
 
+const USAGE_TABLES = new Set(["usage_events", "usage_meta", "usage_reports"]);
+
+/**
+ * 이용 지표를 끈 채(USAGE_METRICS=0) 시작할 때 전에 남긴 지표 DB 를 지운다. 끈 동안에는 보관 기간 정리, 본인 삭제,
+ * 앱 제거 삭제가 돌지 않아 그대로 두면 기한 없이 남는다. 지운 건수를 돌려주고 삭제 이력을 남긴다. 지울 파일이 없으면 null.
+ * 지표 표만 있는 파일일 때만 지운다. 확인하거나 지우지 못하면 던져서 봇이 시작하지 않는다 — 기록이 남은 채로
+ * 이용 기록을 남기지 않는다고 답하지 않게 한다. 표가 하나도 없는 파일은 지표 DB 가 아니라서 그대로 두고 null.
+ */
+export function discardUsageData(env: Record<string, string | undefined>, now: () => number = Date.now): number | null {
+  if ((env.USAGE_METRICS ?? "").trim() !== "0") return null;
+  const path = (env.USAGE_METRICS_DB ?? "").trim() || besideTokens(env);
+  if (path === ":memory:" || !existsSync(path)) return null;
+  let count = 0;
+  try {
+    // 경로가 심볼릭 링크면 원본을 확인하고 원본을 지운다. 링크만 지우면 기록이 남는다.
+    const real = realpathSync(path);
+    const db = new Database(real, { readonly: true, fileMustExist: true });
+    try {
+      // 표와 뷰를 모두 본다. SQLite 내부 표는 이름이 sqlite_ 로 시작한다. LIKE 의 _ 는 아무 한 글자라서 쓰지 않는다.
+      const found = (db.prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view')").all() as { type: string; name: string }[])
+        .filter((row) => !(row.type === "table" && row.name.toLowerCase().startsWith("sqlite_")));
+      const other = found.filter((row) => row.type !== "table" || !USAGE_TABLES.has(row.name));
+      if (other.length > 0) throw new Error(`지표 표가 아닌 표나 뷰가 있어요(${other.length}개)`);
+      if (found.length === 0) return null;
+      if (found.some((row) => row.name === "usage_events")) count = (db.prepare("SELECT COUNT(*) AS n FROM usage_events").get() as { n: number }).n;
+    } finally {
+      db.close();
+    }
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(`${real}${suffix}`, { force: true });
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(path, { force: true });
+  } catch (err) {
+    throw new Error(`이용 지표를 껐지만 남은 지표 DB 를 지우지 못했어요(${path}): ${err instanceof Error ? err.message : String(err)}. 파일을 확인해 직접 지우거나 USAGE_METRICS_DB 를 고쳐 주세요.`);
+  }
+  console.log(`[usage] deleted reason=disabled count=${count} at=${new Date(now()).toISOString()}`);
+  return count;
+}
+
 /** `YYYY-MM-DD` 에 n일을 더한다(달력 계산이라 시간대와 무관). */
 export function addDays(day: string, n: number): string {
   const [y, m, d] = day.split("-").map(Number);
@@ -119,6 +156,8 @@ export class UsageLog {
   constructor(path: string, opts: { now?: () => number; timeZone: string }) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new Database(path);
+    // 지운 줄이 파일의 빈 자리에 남지 않게 0 으로 덮는다(본인 삭제, 앱 제거, 보관 기간 정리 모두).
+    this.db.pragma("secure_delete = ON");
     this.now = opts.now ?? Date.now;
     this.timeZone = opts.timeZone;
     this.db.exec(`
@@ -291,5 +330,8 @@ export function formatUsageReport(r: UsageReport): string {
 
 export const USAGE_COMMAND = /^(?:이용\s*|사용\s*)?지표$/;
 
-/** 본인 이용 기록을 지우는 요청 글. 글 전체가 이것일 때만 명령으로 본다. */
-export const USAGE_FORGET_COMMAND = /^(?:내\s*)?이용\s*기록\s*삭제(?:\s*해\s*(?:줘|주세요))?$/;
+/**
+ * 본인 이용 기록을 지우는 요청 글. 글 전체가 이것일 때만 명령으로 본다. 조사(`이용 기록을`), `지워`, 끝의 문장부호(. ! ~)는 받고,
+ * 묻는 글(`?`)이나 다른 말이 이어지는 글은 받지 않는다 — 그런 글은 지우지 않고 평소 질문으로 간다.
+ */
+export const USAGE_FORGET_COMMAND = /^(?:(?:내|제)\s*)?이용\s*기록(?:을)?\s*(?:삭제(?:\s*해)?|지워)(?:\s*(?:줘|줘요|주세요))?\s*[.!~]*$/;

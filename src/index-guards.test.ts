@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { ThreadHistory } from "./conversation.js";
 import { SqliteInstallationStore } from "./installations.js";
 import { OncallOwners } from "./oncall-auto.js";
 import { PendingLogins } from "./oauth-http.js";
+import { UsageLog } from "./usage-metrics.js";
 import { UserTokenStore } from "./user-tokens.js";
 import { WhatapLinkStore } from "./whatap-links.js";
 import { OAuthError, WhatapOAuthClient, type TokenSet } from "./whatap-oauth.js";
@@ -4159,6 +4160,218 @@ test("이용 기록 삭제: 앱을 지운 워크스페이스에서 온 요청은
   assert.equal(f.privatePosts.length, 0);
   assert.equal(f.usage().reportNow().todaySoFar, 1);
   assert.ok(!usageLines.some((l) => l.includes("reason=user")), usageLines.join("\n"));
+});
+
+/** 기록 두 건이 든 지표 DB 파일을 만든다(전에 이용 지표를 켜고 쓴 봇이 남긴 것). */
+function leftoverUsageDb(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "usage-left-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = join(dir, "usage.sqlite");
+  const before = new UsageLog(db, { timeZone: "Asia/Seoul" });
+  before.record("T1", "U1", "ask");
+  before.record("T1", "U2", "ask");
+  before.close();
+  return db;
+}
+
+test("이용 지표를 끈 채 시작하면 전에 남긴 지표 DB 를 지우고 삭제 이력을 남긴다", async t => {
+  const usageLines: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { usageLines.push(args.map(String).join(" ")); });
+  const db = leftoverUsageDb(t);
+  const f = await fixture(t, true, true, { env: { USAGE_METRICS: "0", USAGE_METRICS_DB: db } }); linkU1(f);
+  assert.equal(existsSync(db), false);
+  assert.equal(usageLines.filter((l) => /^\[usage\] deleted reason=disabled count=2 at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(l)).length, 1, usageLines.join("\n"));
+  // 남은 기록이 없으니 봇의 답이 사실과 맞다.
+  await f.message("이용 기록 삭제");
+  assert.match(f.publicPosts.at(-1).text, /이용 기록을 남기지 않아요/);
+});
+
+test("이용 지표를 켠 채 다시 시작하면 전에 남긴 기록을 그대로 둔다", async t => {
+  const usageLines: string[] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => { usageLines.push(args.map(String).join(" ")); });
+  const db = leftoverUsageDb(t);
+  const f = await fixture(t, true, true, { env: { USAGE_METRICS_DB: db } });
+  assert.equal(existsSync(db), true);
+  assert.ok(!usageLines.some((l) => l.includes("reason=disabled")), usageLines.join("\n"));
+  assert.equal(f.usage().forgetTeam("T1"), 2);
+});
+
+test("이용 지표를 껐는데 그 자리의 파일이 지표 DB 가 아니면 지우지 않고 봇을 시작하지 않는다", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-wrong-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = join(dir, "usage.sqlite");
+  writeFileSync(db, "지표 DB 가 아닌 파일. ".repeat(200));
+  await assert.rejects(fixture(t, true, true, { captureErrors: true, env: { USAGE_METRICS: "0", USAGE_METRICS_DB: db } }), /unexpected startup exit 1/);
+  assert.equal(existsSync(db), true);
+});
+
+// Slack 은 스레드에 보내는 ephemeral 을 이미 열린 스레드에서만 보여 준다(chat.postEphemeral 의 thread_ts 설명).
+// 채널 새 글의 멘션에는 아직 스레드가 없다. 본인에게만 보내는 답에 그 글의 ts 를 thread_ts 로 붙이면 답이 안 보일 수 있다.
+const PRIVATE_ROUTES: { name: string; text: string; linked: boolean; env?: Record<string, string> }[] = [
+  { name: "이용 기록 삭제", text: "이용 기록 삭제", linked: false },
+  { name: "login", text: "login", linked: false },
+  { name: "whoami", text: "whoami", linked: true },
+  { name: "logout", text: "logout", linked: true },
+  { name: "와탭 계정을 연결하지 않은 사람의 질문", text: "내 프로젝트 보여줘", linked: false },
+  { name: "지표", text: "지표", linked: false, env: { USAGE_ADMINS: "T1:U1" } },
+];
+for (const route of PRIVATE_ROUTES) {
+  for (const inThread of [false, true]) {
+    const title = inThread
+      ? `스레드 안의 멘션(${route.name}): 본인에게만 가는 답을 그 스레드에 보낸다`
+      : `채널 새 글의 멘션(${route.name}): 본인에게만 가는 답에 스레드를 붙이지 않는다`;
+    test(title, { timeout: 5000 }, async t => {
+      const f = await fixture(t, true, true, route.env ? { env: route.env } : {});
+      if (route.linked) linkU1(f);
+      const posted = f.publicPosts.length;
+      await f.mention({ channel: "C1", user: "U1", ts: "3.1", ...(inThread ? { thread_ts: "2.1" } : {}), text: `<@UBOT> ${route.text}` });
+      assert.equal(f.publicPosts.length, posted, "채널에는 아무것도 올리지 않는다");
+      assert.equal(f.directCalls.length, 0);
+      assert.ok(f.privatePosts.length >= 1, "보낸 사람에게 답한다");
+      for (const p of f.privatePosts) {
+        assert.deepEqual({ user: p.user, channel: p.channel, thread: p.thread_ts }, { user: "U1", channel: "C1", thread: inThread ? "2.1" : undefined });
+      }
+    });
+  }
+}
+
+test("채널 새 글의 멘션: 모두가 보는 답(help, 질문의 답)은 지금처럼 그 글의 스레드에 달고 대화도 그 스레드로 잇는다", { timeout: 5000 }, async t => {
+  const f = await fixture(t); linkU1(f);
+  await f.mention({ channel: "C1", user: "U1", ts: "3.1", text: "<@UBOT> help" });
+  assert.equal(f.publicPosts.at(-1).thread_ts, "3.1");
+  assert.equal(f.privatePosts.length, 0);
+  await f.mention({ channel: "C1", user: "U1", ts: "4.1", text: "<@UBOT> 내 프로젝트 보여줘" });
+  assert.equal(f.publicPosts.at(-1).thread_ts, "4.1");
+  assert.deepEqual(f.directCalls.at(-1), { text: "내 프로젝트 보여줘", conversationId: undefined });
+  await f.mention({ channel: "C1", user: "U1", ts: "4.2", thread_ts: "4.1", text: "<@UBOT> 그중 첫 번째 자세히" });
+  assert.equal(f.publicPosts.at(-1).thread_ts, "4.1");
+  assert.deepEqual(f.directCalls.at(-1), { text: "그중 첫 번째 자세히", conversationId: "fixture-conv" });
+  assert.equal(f.privatePosts.length, 0);
+});
+
+// 답변 아래 버튼(추천 후속 질문, 선택지)의 글은 Argus 답에서 온다. 선택지는 버튼에 보이는 글과 보내는 글이 따로라서,
+// 그 글이 명령이면 누른 사람이 모르는 채 로그아웃하거나 이용 기록을 지우게 된다. 버튼으로 온 명령은 실행하지 않는다.
+for (const kind of ["followup_question", "choose_option"] as const) {
+  for (const command of ["logout", "`logout`", "이용 기록 삭제", "login", "whoami", "help"]) {
+    test(`${kind} 버튼의 글이 명령(${command})이면 실행하지 않고 누른 사람에게만 직접 입력하라고 알린다`, { timeout: 5000 }, async t => {
+      const f = await fixture(t); linkU1(f);
+      f.usage().record("T1", "U1", "ask");
+      const posted = f.publicPosts.length;
+      await f.action(`${kind}:0`, undefined, "T1", { channel: "C1", value: command, message: { ts: "5.2", thread_ts: "5.1" } });
+      assert.ok(f.links.get("T1", "U1"), "와탭 연결을 끊지 않는다");
+      assert.equal(f.usage().reportNow().todaySoFar, 1, "이용 기록을 지우지 않는다");
+      assert.equal(f.counts().loginCreates, 0, "로그인 링크를 만들지 않는다");
+      assert.equal(f.directCalls.length, 0);
+      assert.equal(f.publicPosts.length, posted, "채널에 아무것도 올리지 않는다");
+      assert.equal(f.privatePosts.length, 1);
+      const notice = f.privatePosts[0];
+      assert.deepEqual({ user: notice.user, channel: notice.channel, thread: notice.thread_ts }, { user: "U1", channel: "C1", thread: "5.1" });
+      assert.match(notice.text, /명령이라 실행하지 않았어요.*직접 입력/);
+      // 코드 표시를 벗긴 글로 본다.
+      assert.ok(!notice.text.includes(command.replaceAll("`", "")), "버튼의 글을 되풀이하지 않는다");
+    });
+  }
+}
+
+test("채널 스레드 첫 글의 버튼의 글이 명령이면 실행하지 않고 그 스레드에 알린다", { timeout: 5000 }, async t => {
+  const f = await fixture(t); linkU1(f);
+  f.usage().record("T1", "U1", "ask");
+  const posted = f.publicPosts.length;
+  // 답글이 달린 글은 스레드의 첫 글이라 thread_ts 가 자기 ts 와 같다.
+  for (const command of ["logout", "이용 기록 삭제"]) {
+    await f.action("followup_question:0", undefined, "T1", { channel: "C1", value: command, message: { ts: "5.1", thread_ts: "5.1" } });
+  }
+  assert.ok(f.links.get("T1", "U1"), "와탭 연결을 끊지 않는다");
+  assert.equal(f.usage().reportNow().todaySoFar, 1, "이용 기록을 지우지 않는다");
+  assert.equal(f.directCalls.length, 0);
+  assert.equal(f.publicPosts.length, posted, "채널에 아무것도 올리지 않는다");
+  assert.deepEqual(f.privatePosts.map((p: any) => ({ user: p.user, channel: p.channel, thread: p.thread_ts })),
+    [{ user: "U1", channel: "C1", thread: "5.1" }, { user: "U1", channel: "C1", thread: "5.1" }]);
+  for (const p of f.privatePosts) assert.match(p.text, /명령이라 실행하지 않았어요.*직접 입력/);
+});
+
+test("공용 자격증명 모드에서도 버튼의 글이 register 명령이면 실행하지 않고 그 값을 채널에 올리지 않는다", { timeout: 5000 }, async t => {
+  const f = await fixture(t, false, false);
+  const value = "synthetic-button-value";
+  for (const kind of ["followup_question", "choose_option"]) {
+    await f.action(`${kind}:0`, undefined, "T1", { channel: "D1", blockId: "followup_dm_main", value: `register ${value}`, message: { ts: "1.1" } });
+    await f.action(`${kind}:0`, undefined, "T1", { channel: "C1", value: `register ${value}`, message: { ts: "5.2", thread_ts: "5.1" } });
+  }
+  assert.equal(f.counts().credsLookups, 0, "토큰 저장소를 읽거나 쓰지 않는다");
+  assert.equal(f.directCalls.length, 0);
+  assert.equal(f.publicPosts.length, 0, "채널에 아무것도 올리지 않는다");
+  assert.equal(f.privatePosts.length, 4);
+  for (const p of f.privatePosts) {
+    assert.equal(p.user, "U1");
+    assert.match(p.text, /명령이라 실행하지 않았어요.*직접 입력/);
+    assert.ok(!p.text.includes(value), "버튼의 글을 되풀이하지 않는다");
+  }
+  // 등록되지 않았다.
+  await f.slash("/whatap-whoami");
+  assert.match(f.slashReplies.at(-1).text, /데모 토큰으로 동작 중/);
+});
+
+test("DM 본문 답변과 스레드가 없는 글의 버튼도 명령은 실행하지 않고, 알림에 스레드를 붙이지 않는다", { timeout: 5000 }, async t => {
+  const f = await fixture(t); linkU1(f);
+  const posted = f.publicPosts.length;
+  await f.action("choose_option:0", undefined, "T1", { channel: "D1", blockId: "followup_dm_main", value: "logout", message: { ts: "1.1" } });
+  await f.action("followup_question:0", undefined, "T1", { channel: "C1", value: "logout", message: { ts: "5.2" } });
+  assert.ok(f.links.get("T1", "U1"));
+  assert.equal(f.publicPosts.length, posted);
+  assert.deepEqual(f.privatePosts.map((p: any) => ({ user: p.user, channel: p.channel, thread: p.thread_ts })),
+    [{ user: "U1", channel: "D1", thread: undefined }, { user: "U1", channel: "C1", thread: undefined }]);
+});
+
+test("버튼의 글이 '지표'면 볼 수 있는 사람에게도 지표를 보여 주지 않고, 다른 사람에게는 지금처럼 질문으로 간다", { timeout: 5000 }, async t => {
+  const admin = await fixture(t, true, true, { env: { USAGE_ADMINS: "T1:U1" } }); linkU1(admin);
+  await admin.action("followup_question:0", undefined, "T1", { channel: "C1", value: "지표", message: { ts: "5.2", thread_ts: "5.1" } });
+  assert.equal(admin.directCalls.length, 0);
+  assert.equal(admin.privatePosts.length, 1);
+  assert.doesNotMatch(admin.privatePosts[0].text, /이용 지표/);
+  assert.match(admin.privatePosts[0].text, /직접 입력/);
+
+  const other = await fixture(t); linkU1(other);
+  await other.action("followup_question:0", undefined, "T1", { channel: "C1", value: "지표", message: { ts: "5.2", thread_ts: "5.1" } });
+  assert.deepEqual(other.directCalls.map((c) => c.text), ["지표"]);
+  assert.equal(other.privatePosts.length, 0);
+});
+
+test("버튼의 글이 질문이면 지금처럼 고른 글을 스레드에 보이고 Argus 에 묻는다", { timeout: 5000 }, async t => {
+  const f = await fixture(t); linkU1(f);
+  await f.action("choose_option:0", undefined, "T1", { channel: "C1", value: "지난 1시간 logout 실패율 보여줘", message: { ts: "5.2", thread_ts: "5.1" } });
+  assert.deepEqual(f.directCalls.map((c) => c.text), ["지난 1시간 logout 실패율 보여줘"]);
+  assert.match(f.publicPosts[0].text, /<@U1> _선택:_ 지난 1시간 logout 실패율 보여줘/);
+  assert.equal(f.privatePosts.length, 0);
+  assert.ok(f.links.get("T1", "U1"));
+});
+
+test("이용 기록 삭제: 조사나 문장부호가 붙은 글도 명령으로 받고 Argus 에 묻지 않는다", async t => {
+  const f = await fixture(t, true, true); linkU1(f);
+  for (const text of ["이용 기록을 삭제해줘.", "내 이용 기록 지워 주세요!"]) {
+    f.usage().record("T1", "U1", "ask");
+    await f.message(text);
+    assert.match(f.publicPosts.at(-1).text, /이용 기록 1건을 지웠어요/, text);
+    assert.equal(f.usage().reportNow().todaySoFar, 0, text);
+  }
+  // 묻는 글은 지우지 않고 질문으로 보낸다.
+  f.usage().record("T1", "U1", "ask");
+  await f.message("이용 기록 삭제하면 어떻게 돼?");
+  assert.deepEqual(f.directCalls.map((c) => c.text), ["이용 기록 삭제하면 어떻게 돼?"]);
+  assert.equal(f.usage().report(f.usage().today()).counts.ask.day, 2);
+});
+
+test("help: 이용 기록을 지우는 명령을 알려 주고, 이용 지표를 끈 봇은 알려 주지 않는다", async t => {
+  const f = await fixture(t); linkU1(f);
+  await f.message("help");
+  assert.match(f.publicPosts.at(-1).text, /`이용 기록 삭제`/);
+  await f.mention({ channel: "C1", user: "U1", ts: "3.1", text: "<@UBOT> help" });
+  assert.match(f.publicPosts.at(-1).text, /`이용 기록 삭제`/);
+  const off = await fixture(t, true, true, { env: { USAGE_METRICS: "0" } }); linkU1(off);
+  await off.message("help");
+  assert.match(off.publicPosts.at(-1).text, /와탭 계정 연결/);
+  assert.doesNotMatch(off.publicPosts.at(-1).text, /이용 기록/);
+  await off.mention({ channel: "C1", user: "U1", ts: "3.1", text: "<@UBOT> help" });
+  assert.doesNotMatch(off.publicPosts.at(-1).text, /이용 기록/);
 });
 
 test("이용 지표: 정한 시각이 지나면 그 전날 지표를 하루 한 번 올리고, 못 올렸으면 다음 차례에 다시 올린다", async t => {
